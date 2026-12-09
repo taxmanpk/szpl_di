@@ -1,0 +1,24 @@
+# szpl_di
+
+Small add-on for the kodlyft **Digital Invoicing** app (`di`, v-1.4.0) used by
+Solergy Zone (Private) Limited on ERPNext 16.
+
+It corrects how invoice lines are sent to FBR (PRAL DI API v1.12):
+
+1. **ERPNext 16 tax details** – reads per-line tax from the `item_wise_tax_details`
+   table (ERPNext 16) instead of the old `item_wise_tax_detail` JSON field, so the
+   sales-tax rate, sales tax and further tax are no longer sent as 0.
+2. **HS code / UoM / sale type** – filled on every invoice line from the Item when
+   blank (server side, so API-created invoices are covered too).
+3. **3rd Schedule goods** – sends the printed retail price and works out sales tax
+   on it (STA s.3(2)(a)); other sale types send retail price 0.
+4. **Discount** – tax-inclusive price-list differences are no longer sent as a
+   discount (the line value already reflects the selling price).
+5. **Returns** – debit-note lines are sent with positive values.
+
+Settings in `szpl_di/fbr_lines.py`:
+`RETAIL_PRICE_BASIS = "line"` sends retail price × quantity; switch to `"unit"`
+if the FBR sandbox (scenario SN008) expects the unit price.
+
+The kodlyft app is not modified; this app replaces two functions of
+`di.integrations.di_api` at the start of every request and background job.
