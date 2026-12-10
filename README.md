@@ -15,6 +15,11 @@ It corrects how invoice lines are sent to FBR (PRAL DI API v1.12):
 4. **Discount** – tax-inclusive price-list differences are no longer sent as a
    discount (the line value already reflects the selling price).
 5. **Returns** – debit-note lines are sent with positive values.
+6. **Rate text** – 10%, 20% and 100% were sent as "1%", "2%" and "1%" by kodlyft's
+   formatter; fixed (0.1.1).
+7. **SRO lookup** – `szpl_di.sro_lookup.sro_lookup(rate=10)` (System Manager, read only)
+   returns the FBR schedules and serial numbers for a reduced/special rate, using
+   PRAL's documented parameters (kodlyft's SRO schedule sync gets HTTP 400).
 
 Settings in `szpl_di/fbr_lines.py`:
 `RETAIL_PRICE_BASIS = "line"` sends retail price × quantity; switch to `"unit"`
