@@ -13,7 +13,9 @@ child table). Every line then went to FBR with rate 0%. This module replaces
 * sends no discount for tax-inclusive price-list differences;
 * sends positive values on returns (debit notes);
 * formats the rate correctly: kodlyft's `_format_rate` strips trailing zeros
-  from whole numbers, so 10% went out as "1%", 20% as "2%" and 100% as "1%".
+  from whole numbers, so 10% went out as "1%", 20% as "2%" and 100% as "1%";
+* sends `extraTax` as "" (not 0) on reduced-rate lines: FBR rejects even a numeric
+  zero there with error 0091 ("Extra tax provided where sale is of reduced rate goods").
 """
 
 from dataclasses import asdict
@@ -24,6 +26,9 @@ from frappe.utils import flt
 
 THIRD_SCHEDULE = "3rd Schedule Goods"
 EXEMPT = "Exempt goods"
+REDUCED_RATE = "Goods at Reduced Rate"
+# Sale types where FBR wants extraTax blank ("") instead of 0 when there is none.
+BLANK_EXTRA_TAX_SALE_TYPES = {REDUCED_RATE}
 
 # "line": fixedNotifiedValueOrRetailPrice = retail price x quantity
 # "unit": fixedNotifiedValueOrRetailPrice = retail price of one unit
@@ -174,6 +179,9 @@ def build_invoice_items(doc):
 			saleType=sale_type,
 			fixedNotifiedValueOrRetailPrice=money(retail_value),
 		)
-		items.append(asdict(row))
+		payload_row = asdict(row)
+		if sale_type in BLANK_EXTRA_TAX_SALE_TYPES and not extra_amt:
+			payload_row["extraTax"] = ""
+		items.append(payload_row)
 
 	return items
