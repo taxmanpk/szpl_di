@@ -11,11 +11,13 @@ child table). Every line then went to FBR with rate 0%. This module replaces
   (STA s.3(2)(a): tax = retail price x rate / (100 + rate), the printed price
   including sales tax); other sale types send retail price 0;
 * sends no discount for tax-inclusive price-list differences;
-* sends positive values on returns (debit notes).
+* sends positive values on returns (debit notes);
+* formats the rate correctly: kodlyft's `_format_rate` strips trailing zeros
+  from whole numbers, so 10% went out as "1%", 20% as "2%" and 100% as "1%".
 """
 
 from dataclasses import asdict
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 import frappe
 from frappe.utils import flt
@@ -41,7 +43,20 @@ def apply_patch(*args, **kwargs):
 		return
 	di_api._szpl_original_build_invoice_items = di_api._build_invoice_items
 	di_api._build_invoice_items = build_invoice_items
+	di_api._szpl_original_format_rate = di_api._format_rate
+	di_api._format_rate = format_rate
 	setattr(di_api, _PATCHED_FLAG, True)
+
+
+def format_rate(percentage, sale_type) -> str:
+	"""FBR rate text: 18 -> "18%", 10 -> "10%", 12.5 -> "12.5%", exempt -> "Exempt"."""
+	if sale_type == EXEMPT:
+		return "Exempt"
+	value = Decimal(str(percentage or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+	text = format(value, "f")
+	if "." in text:
+		text = text.rstrip("0").rstrip(".")
+	return f"{text or '0'}%"
 
 
 def fill_di_item_fields(doc, method=None):
@@ -148,7 +163,7 @@ def build_invoice_items(doc):
 			extraTax=money(extra_amt),
 			productDescription=description,
 			quantity=round(qty, 4),
-			rate=di_api._format_rate(rate_pct, sale_type),
+			rate=format_rate(rate_pct, sale_type),
 			salesTaxApplicable=money(sales_tax),
 			salesTaxWithheldAtSource=0.0,
 			sroItemSerialNo=di_api._safe_str(sro_serial),
