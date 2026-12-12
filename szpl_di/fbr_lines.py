@@ -7,9 +7,9 @@ child table). Every line then went to FBR with rate 0%. This module replaces
 
 * reads ERPNext 16's `item_wise_tax_details` (falls back to the old JSON field);
 * takes HS code, HS UoM and sale type from the Item when the invoice line has none;
-* for "3rd Schedule Goods" sends the printed retail price and sales tax on it
-  (STA s.3(2)(a): tax = retail price x rate / (100 + rate), the printed price
-  including sales tax); other sale types send retail price 0;
+* for "3rd Schedule Goods" sends the retail price EXCLUDING sales tax (printed price
+  / (1 + rate)) and sales tax = retail price x rate (STA s.3(2)(a) with s.2(27));
+  FBR rejects a tax-inclusive retail price with error 0102; other sale types send 0;
 * sends no discount for tax-inclusive price-list differences;
 * sends positive values on returns (debit notes);
 * formats the rate correctly: kodlyft's `_format_rate` strips trailing zeros
@@ -145,10 +145,14 @@ def build_invoice_items(doc):
 
 		retail_value = Decimal("0")
 		if sale_type == THIRD_SCHEDULE:
-			unit_retail = abs(D(line.get("base_price_list_rate") or line.get("base_rate") or 0))
+			# The printed price includes sales tax. FBR's "retail price" is the price
+			# excluding sales tax (STA s.2(27)); it checks salesTax = retail price x rate.
+			printed_unit = abs(D(line.get("base_price_list_rate") or line.get("base_rate") or 0))
+			divisor = (Decimal("100") + rate_pct) / Decimal("100")
+			unit_retail = printed_unit / divisor
 			retail_total = unit_retail * D(qty)
 			retail_value = retail_total if RETAIL_PRICE_BASIS == "line" else unit_retail
-			sales_tax = retail_total * rate_pct / (Decimal("100") + rate_pct) if rate_pct else Decimal("0")
+			sales_tax = retail_total * rate_pct / Decimal("100")
 		else:
 			sales_tax = value_excl_st * rate_pct / Decimal("100")
 
