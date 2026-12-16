@@ -7,10 +7,11 @@ child table). Every line then went to FBR with rate 0%. This module replaces
 
 * reads ERPNext 16's `item_wise_tax_details` (falls back to the old JSON field);
 * takes HS code, HS UoM and sale type from the Item when the invoice line has none;
-* for "3rd Schedule Goods" sends the retail price EXCLUDING sales tax (printed price
-  / (1 + rate)) and sales tax = retail price x rate (STA s.3(2)(a) with s.2(27));
-  FBR rejects a tax-inclusive retail price with error 0102; other sale types send 0;
-* sends no discount for tax-inclusive price-list differences;
+* for "3rd Schedule Goods" sends the retail price = price-list price x quantity
+  (SZPL price lists are EXCLUSIVE of sales tax) and sales tax = retail price x rate,
+  i.e. sales tax is charged on the retail price before any discount (STA s.3(2)(a));
+  valueSalesExcludingST is the line value after discount; other sale types send 0;
+* sends discount = price-list value - line value (after discount), never negative;
 * sends positive values on returns (debit notes);
 * formats the rate correctly: kodlyft's `_format_rate` strips trailing zeros
   from whole numbers, so 10% went out as "1%", 20% as "2%" and 100% as "1%";
@@ -143,15 +144,16 @@ def build_invoice_items(doc):
 		qty = abs(flt(line.get("qty")))
 		value_excl_st = abs(D(line.get("base_net_amount") or line.get("net_amount") or 0))
 
+		unit_list = _unit_list_price(line)
+		list_value = unit_list * D(qty)
+		discount = list_value - value_excl_st if list_value > value_excl_st else Decimal("0")
+
 		retail_value = Decimal("0")
 		if sale_type == THIRD_SCHEDULE:
-			# The printed price includes sales tax. FBR's "retail price" is the price
-			# excluding sales tax (STA s.2(27)); it checks salesTax = retail price x rate.
-			printed_unit = abs(D(line.get("base_price_list_rate") or line.get("base_rate") or 0))
-			divisor = (Decimal("100") + rate_pct) / Decimal("100")
-			unit_retail = printed_unit / divisor
-			retail_total = unit_retail * D(qty)
-			retail_value = retail_total if RETAIL_PRICE_BASIS == "line" else unit_retail
+			# Price list is exclusive of sales tax: retail price = price-list price.
+			# Sales tax is charged on the retail price before discount.
+			retail_total = list_value if list_value else value_excl_st
+			retail_value = retail_total if RETAIL_PRICE_BASIS == "line" else (unit_list or retail_total)
 			sales_tax = retail_total * rate_pct / Decimal("100")
 		else:
 			sales_tax = value_excl_st * rate_pct / Decimal("100")
@@ -165,7 +167,7 @@ def build_invoice_items(doc):
 			description = f"{description} (Row {line.idx})".strip()
 
 		row = di_api.InvoiceItem(
-			discount=0.0,
+			discount=money(discount),
 			fedPayable=money(abs(D(line.get("di_fed_payable") or 0)) * conversion_rate),
 			furtherTax=money(further_amt),
 			hsCode=di_api._safe_str(hs_code),
@@ -189,3 +191,76 @@ def build_invoice_items(doc):
 		items.append(payload_row)
 
 	return items
+
+
+def _unit_list_price(line):
+	"""Price-list price of one unit, exclusive of sales tax (falls back to the rate)."""
+	from di.integrations import di_api
+
+	D = di_api._as_decimal
+	return abs(D(line.get("base_price_list_rate") or line.get("base_rate") or 0))
+
+
+# ---------------------------------------------------------------------------
+# Third Schedule: sales tax in ERPNext's books on the retail price before discount
+# ---------------------------------------------------------------------------
+THIRD_SCHEDULE_ADJ_DESC = "Sales Tax on discount - 3rd Schedule retail price (STA s.3(2)(a))"
+
+
+def third_schedule_sales_tax(doc, method=None):
+	"""before_validate: add an 'Actual' sales tax row so that sales tax on Third
+	Schedule lines = price-list (retail) price x qty x rate, not net amount x rate.
+
+	ERPNext charges the 'On Net Total' sales tax row on the value after discount;
+	the difference (discount x rate) is booked to the same Sales Tax account in a
+	separate row. The row is recalculated on every save and removed when not needed.
+	It has no di_tax_type, so the DI payload ignores it (szpl_di computes 3rd
+	Schedule sales tax itself from the retail price).
+	"""
+	taxes = doc.get("taxes") or []
+	keep = [t for t in taxes if (t.get("description") or "") != THIRD_SCHEDULE_ADJ_DESC]
+	if len(keep) != len(taxes):
+		doc.set("taxes", keep)
+		for i, t in enumerate(doc.taxes, 1):
+			t.idx = i
+
+	st_row = next((t for t in doc.get("taxes") or [] if (t.get("di_tax_type") or "") == "Sales Tax"), None)
+	if not st_row or not any((l.get("di_sale_type") or _item_di_fields(l.item_code).get("sale_type")) == THIRD_SCHEDULE
+			for l in doc.get("items") or [] if l.get("item_code")):
+		return
+
+	doc.calculate_taxes_and_totals()
+
+	import json
+
+	extra = 0.0
+	for line in doc.get("items") or []:
+		if not line.get("item_code"):
+			continue
+		sale_type = line.get("di_sale_type") or _item_di_fields(line.item_code).get("sale_type")
+		if sale_type != THIRD_SCHEDULE:
+			continue
+		rate = flt(st_row.rate)
+		if line.get("item_tax_rate"):
+			try:
+				rates = json.loads(line.item_tax_rate) or {}
+				if st_row.account_head in rates:
+					rate = flt(rates[st_row.account_head])
+			except ValueError:
+				pass
+		unit_list = flt(line.get("price_list_rate") or line.get("rate"))
+		list_value = unit_list * flt(line.qty)
+		extra += (list_value - flt(line.net_amount)) * rate / 100.0
+
+	extra = flt(extra, 2)
+	if not extra:
+		return
+	doc.append("taxes", {
+		"charge_type": "Actual",
+		"account_head": st_row.account_head,
+		"cost_center": st_row.get("cost_center"),
+		"description": THIRD_SCHEDULE_ADJ_DESC,
+		"tax_amount": extra,
+		"included_in_print_rate": 0,
+		"di_tax_type": "",
+	})
