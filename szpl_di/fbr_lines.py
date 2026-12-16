@@ -45,6 +45,7 @@ def apply_patch(*args, **kwargs):
 		from di.integrations import di_api
 	except ImportError:
 		return
+	_relax_sro_requirement()
 	if getattr(di_api, _PATCHED_FLAG, False):
 		return
 	di_api._szpl_original_build_invoice_items = di_api._build_invoice_items
@@ -52,6 +53,22 @@ def apply_patch(*args, **kwargs):
 	di_api._szpl_original_format_rate = di_api._format_rate
 	di_api._format_rate = format_rate
 	setattr(di_api, _PATCHED_FLAG, True)
+
+
+def _relax_sro_requirement():
+	"""kodlyft blocks submission of "3rd Schedule Goods" lines without an SRO
+	schedule/serial number. FBR does not require one for Third Schedule goods (its
+	SN008/SN027 samples send both fields blank, and production validation returns
+	Valid). Remove that sale type from kodlyft's list in place (the list object is
+	shared with di.events.sales_invoice). Safe to call repeatedly."""
+	try:
+		from di import constants
+	except ImportError:
+		return
+	lst = getattr(constants, "SRO_REQUIRED_SALE_TYPES", None)
+	if isinstance(lst, list):
+		while THIRD_SCHEDULE in lst:
+			lst.remove(THIRD_SCHEDULE)
 
 
 def format_rate(percentage, sale_type) -> str:
