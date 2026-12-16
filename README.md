@@ -27,3 +27,11 @@ if the FBR sandbox (scenario SN008) expects the unit price.
 
 The kodlyft app is not modified; this app replaces two functions of
 `di.integrations.di_api` at the start of every request and background job.
+
+## 0.1.4 (16 Dec 2026)
+- SZPL price lists are EXCLUSIVE of sales tax.
+- 3rd Schedule goods: retail price = price-list price x qty; sales tax = retail price x rate,
+  charged before any discount; valueSalesExcludingST = line value after discount;
+  discount = price-list value - line value.
+- New `before_validate` hook: adds an 'Actual' row on the Sales Tax account so ERPNext's
+  books carry the same 3rd Schedule sales tax as reported to FBR.
