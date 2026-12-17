@@ -32,9 +32,11 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate
 
+from szpl_di.client_settings import get_settings, item_default
+
 # (header, key, width, help)
 FIELDS = [
-	("Invoice Ref", "ref", 12, "Your invoice number (e.g. QuickBooks ST-938). Same ref on several rows = one invoice. A ref already in ERPNext is skipped (never reported twice)."),
+	("Invoice Ref", "ref", 12, "Your invoice number (e.g. ST-938). Same ref on several rows = one invoice. A ref already in ERPNext is skipped (never reported twice)."),
 	("Invoice Date", "date", 12, "Invoice date (dd-mm-yyyy)."),
 	("Destination Province", "province", 16, "Destination of supply (FBR buyer province), e.g. PUNJAB, SINDH. Blank = the customer's province in ERPNext. Also used as the province of a NEW customer."),
 	("NTN/CNIC", "ntn", 15, "KEY for the customer: NTN (7 characters, check digit allowed e.g. 2217519-9) or 13-digit CNIC. ERPNext finds the customer by this number; if none has it, a new customer is created."),
@@ -78,15 +80,8 @@ ALIASES = {
 	"fixed / notified value or retail price": "retail",
 	"quantity": "qty",
 }
-DEFAULT_ITEM_TAX = {
-	"3rd Schedule Goods": "3rd Schedule - ST 18%, No Further Tax - {abbr}",
-	"Goods at standard rate (default)": "Sales Tax 18% - {abbr}",
-	"Goods at Reduced Rate": "Sales Tax 10% (Eighth Schedule) - {abbr}",
-}
-DEFAULT_ITEM_GROUP = {
-	"3rd Schedule Goods": "Lead-Acid Batteries",
-	"Goods at Reduced Rate": "Solar Panels",
-}
+# Default item tax template / item group for NEW items come from the company's
+# "DI Client Settings" (szpl_di.client_settings.item_default).
 MAX_FBR_CHECKS = 60
 
 
@@ -365,12 +360,16 @@ def _ensure_item(line, company, new):
 		frappe.throw(_("Row {0}: new item {1} - valid Sale Type required").format(line["row"], code))
 	if sale_type in ("Goods at Reduced Rate", "Exempt goods") and not (line.get("sch") and line.get("ser")):
 		frappe.throw(_("Row {0}: new item {1} - SRO Schedule No and Serial No required for {2}").format(line["row"], code, sale_type))
-	abbr = frappe.get_cached_value("Company", company, "abbr")
+	settings = get_settings(company)
 	rate = _pct(line.get("rate"))
 	tax_tpl = _item_template_for_rate(None, rate, company, sale_type) if rate is not None else None
-	tax_tpl = tax_tpl or (DEFAULT_ITEM_TAX.get(sale_type) or "").format(abbr=abbr)
+	tax_tpl = tax_tpl or item_default(settings, "item_tax", sale_type)
 	if not tax_tpl or not frappe.db.exists("Item Tax Template", tax_tpl):
-		frappe.throw(_("Row {0}: no item tax template for sale type {1} - ask your adviser").format(line["row"], sale_type))
+		frappe.throw(
+			_("Row {0}: no item tax template for sale type {1} - give a Rate (%) or set one in DI Client Settings").format(
+				line["row"], sale_type
+			)
+		)
 	if rate is not None and _template_st_rate(tax_tpl, _st_account(company)) != rate:
 		frappe.throw(_("Row {0}: no tax template with sales tax {1}% - ask your adviser").format(line["row"], rate))
 	q = flt(line.get("qty")) or 1
@@ -379,7 +378,7 @@ def _ensure_item(line, company, new):
 	)
 	if not price:
 		frappe.throw(_("Row {0}: new item {1} - Retail Price or Value Excl. ST required").format(line["row"], code))
-	group = DEFAULT_ITEM_GROUP.get(sale_type) or "Products"
+	group = item_default(settings, "item_group", sale_type) or "Products"
 	if not frappe.db.exists("Item Group", group):
 		group = "Products" if frappe.db.exists("Item Group", "Products") else "All Item Groups"
 	ser = line.get("ser")

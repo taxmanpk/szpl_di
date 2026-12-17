@@ -1,4 +1,4 @@
-"""SZPL corrections to the invoice lines that kodlyft DI sends to FBR.
+"""szpl_di corrections to the invoice lines that kodlyft DI sends to FBR.
 
 kodlyft DI v-1.4.0 builds each line from `item_wise_tax_detail`, a JSON field that
 ERPNext 16 no longer fills (it keeps per-line tax in the `item_wise_tax_details`
@@ -8,23 +8,34 @@ child table). Every line then went to FBR with rate 0%. This module replaces
 * reads ERPNext 16's `item_wise_tax_details` (falls back to the old JSON field);
 * takes HS code, HS UoM and sale type from the Item when the invoice line has none;
 * for "3rd Schedule Goods" sends the retail price = price-list price x quantity
-  (SZPL price lists are EXCLUSIVE of sales tax) and sales tax = retail price x rate,
-  i.e. sales tax is charged on the retail price before any discount (STA s.3(2)(a));
-  valueSalesExcludingST is the line value after discount; other sale types send
-  fixedNotifiedValueOrRetailPrice = valueSalesExcludingST (SZPL reporting practice);
+  (tax taken out first when the company's price lists include sales tax) and
+  sales tax = retail price x rate, i.e. sales tax is charged on the retail price
+  before any discount (STA s.3(2)(a)); valueSalesExcludingST is the line value
+  after discount; other sale types send fixedNotifiedValueOrRetailPrice =
+  valueSalesExcludingST or 0, per company setting;
 * sends discount = price-list value - line value (after discount), never negative;
 * sends positive values on returns (debit notes);
 * formats the rate correctly: kodlyft's `_format_rate` strips trailing zeros
   from whole numbers, so 10% went out as "1%", 20% as "2%" and 100% as "1%";
 * sends `extraTax` as "" (not 0) on reduced-rate lines: FBR rejects even a numeric
   zero there with error 0091 ("Extra tax provided where sale is of reduced rate goods").
+
+Company-specific choices come from "DI Client Settings" (szpl_di.client_settings).
+
+The kodlyft functions are replaced at runtime, so a kodlyft update that renames
+them would silently send kodlyft's own (wrong) values. apply_patch() therefore
+checks that every function it relies on exists; if not, submitting a Sales
+Invoice is BLOCKED (nothing is posted to FBR) until szpl_di is updated.
 """
 
 from dataclasses import asdict
 from decimal import ROUND_HALF_UP, Decimal
 
 import frappe
+from frappe import _
 from frappe.utils import flt
+
+from szpl_di.client_settings import BASIS_LINE, OTHER_RETAIL_ZERO, get_settings
 
 THIRD_SCHEDULE = "3rd Schedule Goods"
 EXEMPT = "Exempt goods"
@@ -32,23 +43,76 @@ REDUCED_RATE = "Goods at Reduced Rate"
 # Sale types where FBR wants extraTax blank ("") instead of 0 when there is none.
 BLANK_EXTRA_TAX_SALE_TYPES = {REDUCED_RATE}
 
-# "line": fixedNotifiedValueOrRetailPrice = retail price x quantity
-# "unit": fixedNotifiedValueOrRetailPrice = retail price of one unit
-# Confirm with FBR sandbox scenario SN008 and change if needed.
-RETAIL_PRICE_BASIS = "line"
-
 _PATCHED_FLAG = "_szpl_di_patched"
+
+# kodlyft DI versions this add-on was checked against. Another version still gets
+# the patch (if the functions below exist) but logs a warning once per process.
+TESTED_DI_VERSIONS = {"1.4.0"}
+# Everything szpl_di uses from di.integrations.di_api.
+REQUIRED_DI_API = (
+	"_build_invoice_items",
+	"_format_rate",
+	"build_di_payload",
+	"InvoiceItem",
+	"_as_decimal",
+	"_round_currency",
+	"_safe_str",
+	"_get_taxes",
+)
+
+# None = kodlyft not installed; "" = patched; otherwise the reason it was not.
+_patch_problem = None
+_version_warned = False
+
+
+def di_version():
+	"""Installed kodlyft DI version, or '' if it cannot be read."""
+	try:
+		from importlib.metadata import version
+
+		return version("di")
+	except Exception:
+		pass
+	try:
+		import di
+
+		return str(getattr(di, "__version__", "") or "")
+	except Exception:
+		return ""
 
 
 def apply_patch(*args, **kwargs):
-	"""Install the SZPL line builder into kodlyft DI (safe to call repeatedly)."""
+	"""Install the szpl_di line builder into kodlyft DI (safe to call repeatedly)."""
+	global _patch_problem, _version_warned
 	try:
 		from di.integrations import di_api
 	except ImportError:
+		_patch_problem = None
 		return
 	_relax_sro_requirement()
 	if getattr(di_api, _PATCHED_FLAG, False):
+		_patch_problem = ""
 		return
+
+	missing = [name for name in REQUIRED_DI_API if not hasattr(di_api, name)]
+	if missing:
+		_patch_problem = _(
+			"kodlyft DI {0} does not have {1}; szpl_di cannot correct the FBR lines."
+		).format(di_version() or "?", ", ".join(missing))
+		return
+
+	version = di_version().lstrip("v-")
+	if version and version not in TESTED_DI_VERSIONS and not _version_warned:
+		_version_warned = True
+		try:
+			frappe.log_error(
+				title="szpl_di: untested kodlyft DI version",
+				message=f"kodlyft DI {version} is installed; szpl_di was tested with "
+				f"{', '.join(sorted(TESTED_DI_VERSIONS))}. Check a sandbox invoice before production use.",
+			)
+		except Exception:
+			pass
+
 	di_api._szpl_original_build_invoice_items = di_api._build_invoice_items
 	di_api._build_invoice_items = build_invoice_items
 	di_api._szpl_original_format_rate = di_api._format_rate
@@ -56,6 +120,12 @@ def apply_patch(*args, **kwargs):
 	di_api._szpl_original_build_di_payload = di_api.build_di_payload
 	di_api.build_di_payload = build_di_payload
 	setattr(di_api, _PATCHED_FLAG, True)
+	_patch_problem = ""
+
+
+def patch_problem():
+	"""Why the patch is not active ('' if it is, None if kodlyft is not installed)."""
+	return _patch_problem
 
 
 def _relax_sro_requirement():
@@ -86,8 +156,14 @@ def format_rate(percentage, sale_type) -> str:
 
 
 def fill_di_item_fields(doc, method=None):
-	"""Copy HS code, HS UoM, sale type and SRO details from the Item to each line."""
+	"""Copy HS code, HS UoM, sale type and SRO details from the Item to each line.
+	On submit, block the invoice if the kodlyft patch could not be applied."""
 	apply_patch()
+	if _patch_problem and doc.get("docstatus") == 1 and doc.get("_action") == "submit":
+		frappe.throw(
+			_patch_problem + " " + _("The invoice was NOT posted to FBR. Ask your adviser to update szpl_di."),
+			title=_("FBR posting blocked"),
+		)
 	for line in doc.get("items") or []:
 		if not line.get("item_code"):
 			continue
@@ -161,11 +237,12 @@ def _line_taxes(doc):
 
 
 def build_invoice_items(doc):
-	"""SZPL version of di.integrations.di_api._build_invoice_items."""
+	"""szpl_di version of di.integrations.di_api._build_invoice_items."""
 	from di.integrations import di_api
 
 	D = di_api._as_decimal
 	money = di_api._round_currency
+	settings = get_settings(doc.get("company"))
 	line_taxes = _line_taxes(doc)
 	conversion_rate = D(doc.get("conversion_rate") or 1)
 	items = []
@@ -187,22 +264,25 @@ def build_invoice_items(doc):
 		qty = abs(flt(line.get("qty")))
 		value_excl_st = abs(D(line.get("base_net_amount") or line.get("net_amount") or 0))
 
-		unit_list = _unit_list_price(line)
+		unit_list = _unit_list_price(line, rate_pct, settings)
 		list_value = unit_list * D(qty)
 		discount = list_value - value_excl_st if list_value > value_excl_st else Decimal("0")
 
 		retail_value = Decimal("0")
 		if sale_type == THIRD_SCHEDULE:
-			# Price list is exclusive of sales tax: retail price = price-list price.
+			# Retail price (exclusive of sales tax) = price-list price.
 			# Sales tax is charged on the retail price before discount.
 			retail_total = list_value if list_value else value_excl_st
-			retail_value = retail_total if RETAIL_PRICE_BASIS == "line" else (unit_list or retail_total)
+			if settings.retail_price_basis == BASIS_LINE:
+				retail_value = retail_total
+			else:
+				retail_value = unit_list or (retail_total / D(qty) if qty else retail_total)
 			sales_tax = retail_total * rate_pct / Decimal("100")
 		else:
 			sales_tax = value_excl_st * rate_pct / Decimal("100")
-			# SZPL: for goods other than Third Schedule the fixed / notified value or
-			# retail price reported is the value excluding sales tax.
-			retail_value = value_excl_st
+			# Goods other than Third Schedule: per company setting, the value
+			# excluding sales tax (SZPL practice) or 0.
+			retail_value = Decimal("0") if settings.other_goods_retail_value == OTHER_RETAIL_ZERO else value_excl_st
 
 		further_amt = abs(D(further["amount"]))
 		extra_amt = abs(D(extra["amount"]))
@@ -239,12 +319,26 @@ def build_invoice_items(doc):
 	return items
 
 
-def _unit_list_price(line):
-	"""Price-list price of one unit, exclusive of sales tax (falls back to the rate)."""
+def _unit_list_price(line, rate_pct=0, settings=None):
+	"""Price-list price of one unit, EXCLUSIVE of sales tax (falls back to the rate).
+
+	When the company's price lists include sales tax the tax is taken out:
+	price x 100 / (100 + rate)."""
 	from di.integrations import di_api
 
 	D = di_api._as_decimal
-	return abs(D(line.get("base_price_list_rate") or line.get("base_rate") or 0))
+	price = abs(D(line.get("base_price_list_rate") or line.get("base_rate") or 0))
+	if settings and settings.get("price_list_tax_inclusive") and rate_pct:
+		price = price * Decimal("100") / (Decimal("100") + D(rate_pct))
+	return price
+
+
+def exclusive_unit_price(price, rate, settings):
+	"""Float version of _unit_list_price for the books adjustment."""
+	price = flt(price)
+	if settings and settings.get("price_list_tax_inclusive") and flt(rate):
+		price = price * 100.0 / (100.0 + flt(rate))
+	return price
 
 
 # ---------------------------------------------------------------------------
@@ -263,12 +357,16 @@ def third_schedule_sales_tax(doc, method=None):
 	It has no di_tax_type, so the DI payload ignores it (szpl_di computes 3rd
 	Schedule sales tax itself from the retail price).
 	"""
+	settings = get_settings(doc.get("company"))
 	taxes = doc.get("taxes") or []
 	keep = [t for t in taxes if (t.get("description") or "") != THIRD_SCHEDULE_ADJ_DESC]
 	if len(keep) != len(taxes):
 		doc.set("taxes", keep)
 		for i, t in enumerate(doc.taxes, 1):
 			t.idx = i
+
+	if not settings.third_schedule_books_adjustment:
+		return
 
 	st_row = next((t for t in doc.get("taxes") or [] if (t.get("di_tax_type") or "") == "Sales Tax"), None)
 	if not st_row or not any((l.get("di_sale_type") or _item_di_fields(l.item_code).get("sale_type")) == THIRD_SCHEDULE
@@ -294,7 +392,7 @@ def third_schedule_sales_tax(doc, method=None):
 					rate = flt(rates[st_row.account_head])
 			except ValueError:
 				pass
-		unit_list = flt(line.get("price_list_rate") or line.get("rate"))
+		unit_list = exclusive_unit_price(line.get("price_list_rate") or line.get("rate"), rate, settings)
 		list_value = unit_list * flt(line.qty)
 		extra += (list_value - flt(line.net_amount)) * rate / 100.0
 
@@ -313,7 +411,7 @@ def third_schedule_sales_tax(doc, method=None):
 
 
 def build_di_payload(doc):
-	"""kodlyft payload + SZPL: destination of supply per invoice (buyerProvince)."""
+	"""kodlyft payload + szpl_di: destination of supply per invoice (buyerProvince)."""
 	from di.integrations import di_api
 
 	payload = di_api._szpl_original_build_di_payload(doc)
