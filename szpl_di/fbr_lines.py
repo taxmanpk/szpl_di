@@ -357,6 +357,8 @@ def third_schedule_sales_tax(doc, method=None):
 	It has no di_tax_type, so the DI payload ignores it (szpl_di computes 3rd
 	Schedule sales tax itself from the retail price).
 	"""
+	if doc.get("is_pos"):
+		return  # POS sales are reported through FBR POS (fbr_pos), not DI; leave the totals alone
 	settings = get_settings(doc.get("company"))
 	taxes = doc.get("taxes") or []
 	keep = [t for t in taxes if (t.get("description") or "") != THIRD_SCHEDULE_ADJ_DESC]
