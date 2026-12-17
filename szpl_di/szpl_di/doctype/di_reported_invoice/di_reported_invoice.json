@@ -1,0 +1,48 @@
+{
+ "actions": [],
+ "allow_import": 1,
+ "autoname": "hash",
+ "creation": "2026-12-17 20:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "invoice_ref",
+  "invoice_date",
+  "fbr_invoice_number",
+  "column_break_1",
+  "buyer_ntn_cnic",
+  "buyer_name",
+  "total_value",
+  "source",
+  "remarks"
+ ],
+ "fields": [
+  {"fieldname": "invoice_ref", "fieldtype": "Data", "label": "Invoice Ref", "reqd": 1, "in_list_view": 1, "in_standard_filter": 1, "search_index": 1, "description": "Your own invoice number as reported to FBR (e.g. ST-938)."},
+  {"fieldname": "invoice_date", "fieldtype": "Date", "label": "Invoice Date", "in_list_view": 1},
+  {"fieldname": "fbr_invoice_number", "fieldtype": "Data", "label": "FBR Invoice Number", "in_list_view": 1, "in_standard_filter": 1},
+  {"fieldname": "column_break_1", "fieldtype": "Column Break"},
+  {"fieldname": "buyer_ntn_cnic", "fieldtype": "Data", "label": "Buyer NTN/CNIC"},
+  {"fieldname": "buyer_name", "fieldtype": "Data", "label": "Buyer Name", "in_list_view": 1},
+  {"fieldname": "total_value", "fieldtype": "Currency", "label": "Total Value"},
+  {"fieldname": "source", "fieldtype": "Select", "label": "Reported Through", "options": "Pak Digital Zone\nFBR Portal\nOther", "default": "Pak Digital Zone"},
+  {"fieldname": "remarks", "fieldtype": "Small Text", "label": "Remarks"}
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-17 20:00:00",
+ "modified_by": "Administrator",
+ "module": "SZPL DI",
+ "name": "DI Reported Invoice",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {"create": 1, "delete": 1, "email": 1, "export": 1, "import": 1, "print": 1, "read": 1, "report": 1, "role": "System Manager", "share": 1, "write": 1},
+  {"create": 1, "export": 1, "import": 1, "read": 1, "report": 1, "role": "Accounts Manager", "write": 1},
+  {"read": 1, "report": 1, "role": "Accounts User"}
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "invoice_ref",
+ "track_changes": 1
+}
