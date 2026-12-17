@@ -10,7 +10,8 @@ child table). Every line then went to FBR with rate 0%. This module replaces
 * for "3rd Schedule Goods" sends the retail price = price-list price x quantity
   (SZPL price lists are EXCLUSIVE of sales tax) and sales tax = retail price x rate,
   i.e. sales tax is charged on the retail price before any discount (STA s.3(2)(a));
-  valueSalesExcludingST is the line value after discount; other sale types send 0;
+  valueSalesExcludingST is the line value after discount; other sale types send
+  fixedNotifiedValueOrRetailPrice = valueSalesExcludingST (SZPL reporting practice);
 * sends discount = price-list value - line value (after discount), never negative;
 * sends positive values on returns (debit notes);
 * formats the rate correctly: kodlyft's `_format_rate` strips trailing zeros
@@ -52,6 +53,8 @@ def apply_patch(*args, **kwargs):
 	di_api._build_invoice_items = build_invoice_items
 	di_api._szpl_original_format_rate = di_api._format_rate
 	di_api._format_rate = format_rate
+	di_api._szpl_original_build_di_payload = di_api.build_di_payload
+	di_api.build_di_payload = build_di_payload
 	setattr(di_api, _PATCHED_FLAG, True)
 
 
@@ -197,6 +200,9 @@ def build_invoice_items(doc):
 			sales_tax = retail_total * rate_pct / Decimal("100")
 		else:
 			sales_tax = value_excl_st * rate_pct / Decimal("100")
+			# SZPL: for goods other than Third Schedule the fixed / notified value or
+			# retail price reported is the value excluding sales tax.
+			retail_value = value_excl_st
 
 		further_amt = abs(D(further["amount"]))
 		extra_amt = abs(D(extra["amount"]))
@@ -304,3 +310,14 @@ def third_schedule_sales_tax(doc, method=None):
 		"included_in_print_rate": 0,
 		"di_tax_type": "",
 	})
+
+
+def build_di_payload(doc):
+	"""kodlyft payload + SZPL: destination of supply per invoice (buyerProvince)."""
+	from di.integrations import di_api
+
+	payload = di_api._szpl_original_build_di_payload(doc)
+	dest = doc.get("di_destination_province")
+	if dest and isinstance(payload, dict):
+		payload["buyerProvince"] = dest
+	return payload

@@ -15,6 +15,16 @@ before_job = ["szpl_di.fbr_lines.apply_patch"]
 doc_events = {
 	"Sales Invoice": {
 		"before_validate": "szpl_di.fbr_lines.third_schedule_sales_tax",
-		"validate": "szpl_di.fbr_lines.fill_di_item_fields",
+		"validate": [
+			"szpl_di.fbr_lines.fill_di_item_fields",
+			# blocks double reporting; runs before kodlyft's before_submit posts to FBR
+			"szpl_di.duplicate_guard.validate_before_submit",
+		],
 	},
 }
+
+# "Upload DI Invoices (Excel)" button on the Sales Invoice list
+doctype_list_js = {"Sales Invoice": "public/js/sales_invoice_list.js"}
+
+# custom field "Destination Province (FBR)" on Sales Invoice
+after_migrate = ["szpl_di.setup.after_migrate"]
