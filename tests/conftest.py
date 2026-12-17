@@ -57,6 +57,7 @@ frappe.local = types.SimpleNamespace()
 frappe.db = FakeDB()
 frappe.defaults = types.SimpleNamespace(get_user_default=lambda key: None)
 frappe.errors = []
+frappe.get_hooks = lambda key=None: {}
 
 
 class ValidationError(Exception):

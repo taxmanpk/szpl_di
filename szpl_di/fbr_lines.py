@@ -90,6 +90,7 @@ def apply_patch(*args, **kwargs):
 		_patch_problem = None
 		return
 	_relax_sro_requirement()
+	_guard_di_handlers()
 	if getattr(di_api, _PATCHED_FLAG, False):
 		_patch_problem = ""
 		return
@@ -126,6 +127,70 @@ def apply_patch(*args, **kwargs):
 def patch_problem():
 	"""Why the patch is not active ('' if it is, None if kodlyft is not installed)."""
 	return _patch_problem
+
+
+def _is_pos_invoice(doc):
+	return getattr(doc, "doctype", None) == "Sales Invoice" and bool(doc.get("is_pos"))
+
+
+def _skip_pos(fn):
+	"""Wrap a kodlyft doc-event handler so it does nothing for POS invoices."""
+
+	def wrapper(doc, *args, **kwargs):
+		if _is_pos_invoice(doc):
+			return None
+		return fn(doc, *args, **kwargs)
+
+	wrapper._szpl_skips_pos = True
+	wrapper.__name__ = getattr(fn, "__name__", "wrapper")
+	wrapper.__wrapped__ = fn
+	return wrapper
+
+
+def _di_handlers():
+	"""(module_path, function_name) of every kodlyft ("di.*") Sales Invoice doc-event handler."""
+	hooks = frappe.get_hooks("doc_events") or {}
+	found = []
+	for key in ("Sales Invoice", "*"):
+		for handlers in (hooks.get(key) or {}).values():
+			for path in handlers if isinstance(handlers, (list, tuple)) else [handlers]:
+				if isinstance(path, str) and path.startswith("di."):
+					module_name, _sep, func_name = path.rpartition(".")
+					found.append((module_name, func_name))
+	return found
+
+
+def _guard_di_handlers():
+	"""POS invoices are reported through FBR POS (fbr_pos), never through DI.
+
+	kodlyft DI posts from its own Sales Invoice doc-event handlers. Frappe looks
+	those up by dotted path at call time, so replacing the module attribute makes
+	every kodlyft handler skip POS invoices (validate, before_submit, on_submit...).
+	Idempotent."""
+	import importlib
+
+	for module_name, func_name in _di_handlers():
+		try:
+			module = importlib.import_module(module_name)
+		except ImportError:
+			continue
+		fn = getattr(module, func_name, None)
+		if callable(fn) and not getattr(fn, "_szpl_skips_pos", False):
+			setattr(module, func_name, _skip_pos(fn))
+
+
+def pos_guard_status():
+	"""Which kodlyft handlers skip POS invoices. Run:
+	bench --site SITE execute szpl_di.fbr_lines.pos_guard_status"""
+	import importlib
+
+	apply_patch()
+	result = {}
+	for module_name, func_name in _di_handlers():
+		fn = getattr(importlib.import_module(module_name), func_name, None)
+		result[f"{module_name}.{func_name}"] = bool(getattr(fn, "_szpl_skips_pos", False))
+	print(result)
+	return result
 
 
 def _relax_sro_requirement():

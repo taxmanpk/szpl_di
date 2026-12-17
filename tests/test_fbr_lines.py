@@ -127,3 +127,40 @@ def test_books_adjustment_exclusive_price_used():
 	from frappe import _dict
 
 	assert round(fbr_lines.exclusive_unit_price(1180, 18, _dict(price_list_tax_inclusive=1)), 2) == 1000.0
+
+
+def test_kodlyft_handlers_skip_pos_invoices(fake_frappe):
+	import types
+
+	from frappe import _dict
+
+	calls = []
+	mod = types.ModuleType("di.events.sales_invoice")
+	mod.before_submit = lambda doc, method=None: calls.append(("before_submit", doc.name))
+	mod.validate = lambda doc, method=None: calls.append(("validate", doc.name))
+	sys.modules["di.events"] = types.ModuleType("di.events")
+	sys.modules["di.events.sales_invoice"] = mod
+	fake_frappe.get_hooks = lambda key: {
+		"Sales Invoice": {
+			"before_submit": ["di.events.sales_invoice.before_submit", "szpl_di.duplicate_guard.validate_before_submit"],
+			"validate": "di.events.sales_invoice.validate",
+		}
+	}
+	fbr_lines.apply_patch()
+	fbr_lines.apply_patch()  # idempotent: wrapped once
+	assert mod.before_submit.__wrapped__.__name__ == "<lambda>"
+	assert not hasattr(mod.before_submit.__wrapped__, "__wrapped__")
+
+	class Doc(_dict):
+		doctype = "Sales Invoice"
+
+	mod.before_submit(Doc(name="POS-1", is_pos=1))
+	mod.validate(Doc(name="POS-1", is_pos=1))
+	assert calls == []
+	mod.before_submit(Doc(name="SINV-1", is_pos=0))
+	mod.validate(Doc(name="SINV-1"))
+	assert calls == [("before_submit", "SINV-1"), ("validate", "SINV-1")]
+	assert fbr_lines.pos_guard_status() == {
+		"di.events.sales_invoice.before_submit": True,
+		"di.events.sales_invoice.validate": True,
+	}
