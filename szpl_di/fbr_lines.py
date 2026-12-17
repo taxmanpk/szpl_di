@@ -112,6 +112,29 @@ def _line_taxes(doc):
 	tax_type_by_row = {t.name: (t.get("di_tax_type") or "") for t in doc.get("taxes") or []}
 	result = {}
 
+	# During validate/submit ERPNext 16 keeps the fresh per-line tax breakup in the
+	# in-memory list `_item_wise_tax_details` (objects pointing at the item and tax
+	# rows) and empties `item_wise_tax_details` until the document is written. The
+	# DI post runs in before_submit, i.e. before that write - so read the in-memory
+	# list first, otherwise every line goes to FBR at 0% (error 0046 on submit).
+	pending = doc.get("_item_wise_tax_details") or []
+	if pending:
+		for d in pending:
+			tax = d.get("tax")
+			item = d.get("item")
+			if tax is None or item is None:
+				continue
+			tax_type = tax.get("di_tax_type") or ""
+			if not tax_type:
+				continue
+			bucket = result.setdefault(item.get("name") or item.get("idx"), {})
+			entry = bucket.setdefault(tax_type, {"percentage": 0.0, "amount": 0.0})
+			if flt(d.get("rate")):
+				entry["percentage"] = flt(d.get("rate"))
+			entry["amount"] += flt(d.get("amount"))
+		if result:
+			return result
+
 	details = doc.get("item_wise_tax_details") or []
 	if details:
 		for d in details:
@@ -152,7 +175,7 @@ def build_invoice_items(doc):
 		schedule_no = line.get("di_schedule_no") or item.get("sro_schedule_no") or ""
 		sro_serial = line.get("di_sro_serial_no") or item.get("sro_item_serial_no") or ""
 
-		taxes = line_taxes.get(line.name, {})
+		taxes = line_taxes.get(line.name) or line_taxes.get(line.get("idx")) or {}
 		gst = taxes.get("Sales Tax", {"percentage": 0.0, "amount": 0.0})
 		further = taxes.get("Further Tax", {"percentage": 0.0, "amount": 0.0})
 		extra = taxes.get("Extra Tax", {"percentage": 0.0, "amount": 0.0})
