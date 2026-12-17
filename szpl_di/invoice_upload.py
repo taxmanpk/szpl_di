@@ -18,7 +18,8 @@ one invoice (date and customer from its first row). Columns:
 * Item not in ERPNext -> created from the item columns (Item Name, HS Code,
   Sale Type, Price required; SRO details for reduced-rate/exempt goods) and its
   price added to the selling price list. Existing items are never changed.
-* Price blank -> price list. Prices are EXCLUSIVE of sales tax.
+* Value Excl. ST = line value after discount (FBR "Value of Sales Excluding
+  Sales Tax"); blank -> Retail Price (or price list x Qty) - Discount.
 * An Invoice Ref already used on a non-cancelled Sales Invoice is skipped.
 * Invoices are created as DRAFTS and checked with FBR validation (no posting).
   Submitting a draft posts it to FBR (Auto Post on Submit).
@@ -41,14 +42,13 @@ FIELDS = [
 	("Registration", "reg", 13, "New customer only: Registered / Unregistered (sales tax). Sets a starting tax category (Registered -> Corporate, Unregistered -> Unregistered); finalise it in ERPNext (group 'To Confirm')."),
 	("Address", "address", 26, "New customer only; optional, a short address is fine."),
 	("Item Name", "item_name", 34, "KEY for the item: ERPNext finds the item by its name (pick from the list). A name not in ERPNext creates a NEW item (code given automatically) - then fill HS Code, Sale Type and Price."),
-	("HS Code", "hs", 11, "New item only: FBR HS code 0000.0000 (e.g. 8507.1010)."),
+	("HS Code", "hs", 11, "New item only: FBR HS code in the format 0000.0000 - four digits, a dot, four digits (e.g. 8507.1010 lead-acid batteries, 8504.4090 inverters, 8541.4300 solar panels)."),
 	("Sale Type", "sale_type", 24, "New item only: 3rd Schedule Goods / Goods at standard rate (default) / Goods at Reduced Rate / Exempt goods."),
 	("Qty", "qty", 7, "Quantity."),
-	("Price (excl. ST)", "price", 12, "Sale price per unit EXCLUDING sales tax. Blank = ERPNext price list (existing items), or Retail Price / Qty for Third Schedule goods."),
+	("Value Excl. ST", "value", 13, "Value of sales excluding sales tax for the WHOLE line, AFTER discount (FBR 'Value of Sales Excluding Sales Tax'), e.g. 22,500 - 2,925 = 19,575. Blank = Retail Price (or price list x Qty) - Discount."),
 	("Rate (%)", "rate", 8, "Sales tax rate in percent, e.g. 18, 10, 0. Must match a tax template in ERPNext; blank = the item's own rate."),
 	("Fixed / Notified Value or Retail Price", "retail", 14, "Whole line, excluding sales tax. Third Schedule goods: retail price x qty (e.g. 32,900 for 2 x 16,450); sales tax = Rate x this value, before discount. Other goods: same as the value excluding sales tax (may be left blank - filled automatically)."),
 	("Discount (Rs.)", "disc_rs", 12, "Optional: discount for the whole line in rupees (e.g. 2,925)."),
-	("Tax Template", "template", 24, "Optional: blank = from the customer's tax category."),
 	("SRO Schedule No", "sch", 20, "Only for reduced-rate or exempt goods: e.g. EIGHTH SCHEDULE Table 1 / SIXTH SCHEDULE. Blank = the item's own (ERPNext)."),
 	("SRO Item Serial No", "ser", 10, "Only for reduced-rate or exempt goods: e.g. 90. Blank = the item's own (ERPNext)."),
 	("Remarks", "remarks", 20, "Optional."),
@@ -57,6 +57,10 @@ ALIASES = {
 	"invoice no": "ref",
 	"date": "date",
 	"price": "price",
+	"price (excl. st)": "price",
+	"value excl. st": "value",
+	"value of sales excluding sales tax": "value",
+	"value ex st": "value",
 	"discount": "disc_rs",
 	"registration type": "reg",
 	"ntn": "ntn",
@@ -64,6 +68,7 @@ ALIASES = {
 	"item code": "item_code",
 	"discount %": "disc_pct",
 	"tax category": "tax_category",
+	"tax template": "template",
 	"province": "province",
 	"destination of supply": "province",
 	"rate": "rate",
@@ -191,6 +196,8 @@ def _group(rows):
 		ref = str(line.get("ref") or "").strip()
 		if not ref and not (line.get("item_code") or line.get("item_name")):  # empty row
 			continue
+		if str(line.get("remarks") or "").strip().upper().startswith("SAMPLE"):
+			continue  # sample row of the template
 		if not ref:
 			errors.append(_("Row {0}: Invoice Ref is blank").format(i))
 			continue
@@ -366,9 +373,12 @@ def _ensure_item(line, company, new):
 		frappe.throw(_("Row {0}: no item tax template for sale type {1} - ask your adviser").format(line["row"], sale_type))
 	if rate is not None and _template_st_rate(tax_tpl, _st_account(company)) != rate:
 		frappe.throw(_("Row {0}: no tax template with sales tax {1}% - ask your adviser").format(line["row"], rate))
-	price = flt(line.get("price")) or (flt(line.get("retail")) / flt(line.get("qty")) if flt(line.get("retail")) and flt(line.get("qty")) else 0)
+	q = flt(line.get("qty")) or 1
+	price = flt(line.get("price")) or (
+		flt(line.get("retail")) / q if flt(line.get("retail")) else (flt(line.get("value")) + flt(line.get("disc_rs"))) / q
+	)
 	if not price:
-		frappe.throw(_("Row {0}: new item {1} - Price (excl. ST) required").format(line["row"], code))
+		frappe.throw(_("Row {0}: new item {1} - Retail Price or Value Excl. ST required").format(line["row"], code))
 	group = DEFAULT_ITEM_GROUP.get(sale_type) or "Products"
 	if not frappe.db.exists("Item Group", group):
 		group = "Products" if frappe.db.exists("Item Group", "Products") else "All Item Groups"
@@ -563,7 +573,7 @@ def _build_invoice(company, ref, customer, lines, codes):
 		if retail and sale_type != "3rd Schedule Goods":
 			# non-Third Schedule: the value equals the value excluding sales tax (checked below)
 			other_goods_retail, retail = retail, 0
-		if sale_type == "3rd Schedule Goods" and not retail and not flt(line.get("price")) and not flt(item.price_list_rate):
+		if sale_type == "3rd Schedule Goods" and not retail and not flt(line.get("price")) and not flt(item.price_list_rate) and not flt(line.get("value")):
 			frappe.throw(_("Row {0}: Third Schedule goods - Retail Price required").format(line["row"]))
 
 		# sales tax rate from the sheet
@@ -597,36 +607,48 @@ def _build_invoice(company, ref, customer, lines, codes):
 					)
 				)
 
-		# unit retail (price-list) and unit sale price
-		unit_retail = (retail / qty) if retail else 0
-		price = flt(line.get("price")) or unit_retail or flt(item.price_list_rate)
-		if not price:
+		# list (pre-discount) total, value excl. ST (after discount), discount
+		disc = flt(line.get("disc_rs"))
+		pct = flt(line.get("disc_pct"))
+		value_in = flt(line.get("value"))
+		price_in = flt(line.get("price"))
+		if retail:
+			list_total = retail
+		elif price_in:
+			list_total = price_in * qty
+		elif value_in:
+			list_total = value_in + disc
+		else:
+			list_total = flt(item.price_list_rate) * qty
+		if not list_total:
 			frappe.throw(
-				_("Row {0}: no price for {1} - give Price or add it to the price list").format(
+				_("Row {0}: no value for {1} - give Value Excl. ST, Retail Price or a price-list price").format(
 					line["row"], item.item_code
 				)
 			)
-		list_price = unit_retail or price
-		value = price * qty
-		pct = flt(line.get("disc_pct"))
-		rs = flt(line.get("disc_rs"))
-		if pct:
-			value -= price * qty * pct / 100
-		elif rs:
-			value -= rs
-		unit_rate = flt(value / qty, 2)
-		item.price_list_rate = list_price
-		item.discount_percentage = 0
-		item.discount_amount = flt(list_price - unit_rate, 2)
-		item.rate = unit_rate
+		if pct and not disc:
+			disc = flt(list_total * pct / 100, 2)
+		value = value_in or (list_total - disc)
+		if value_in and disc and abs((list_total - disc) - value_in) > 1:
+			notes.append(
+				_("row {0}: Value Excl. ST {1} differs from {2} - {3} discount; {1} used").format(
+					line["row"], value_in, flt(list_total, 2), flt(disc, 2)
+				)
+			)
+		if value > list_total + 0.005:
+			list_total = value  # sold above list: no discount
 		if other_goods_retail and abs(other_goods_retail - value) > 1:
 			notes.append(
 				_("row {0}: Retail Price {1} differs from value excl. sales tax {2} - {2} used (non-Third Schedule goods)").format(
 					line["row"], other_goods_retail, flt(value, 2)
 				)
 			)
-		if unit_retail and flt(line.get("price")) and abs(flt(line.get("price")) - unit_retail) > 0.005:
-			notes.append(_("row {0}: sale price {1} differs from retail price {2} per unit").format(line["row"], flt(line.get("price")), flt(unit_retail, 2)))
+		unit_list = list_total / qty
+		unit_rate = flt(value / qty, 2)
+		item.price_list_rate = flt(unit_list, 2)
+		item.discount_percentage = 0
+		item.discount_amount = flt(unit_list - unit_rate, 2)
+		item.rate = unit_rate
 	si.flags.upload_notes = notes
 
 	si.calculate_taxes_and_totals()
@@ -665,7 +687,7 @@ def _clean(e):
 # ---------------------------------------------------------------------------
 # Template download: ONE visible sheet; drop-down lists on a hidden sheet
 # ---------------------------------------------------------------------------
-def build_template(lists):
+def build_template(lists, sample=None):
 	"""lists: {"Customers": [...], "Items": [...], "Item Names": [...], "Registration": [...],
 	"Tax Category": [...], "Province": [...], "Sale Type": [...], "Tax Template": [...]}"""
 	from io import BytesIO
@@ -693,7 +715,7 @@ def build_template(lists):
 		(1, 3, "INVOICE", head_inv),
 		(4, 7, "CUSTOMER  (key = NTN/CNIC; other details only for a NEW customer)", head_cust),
 		(8, 10, "ITEM  (key = Item Name; details only for a NEW item)", head_item),
-		(11, 19, "LINE  (SRO columns only for reduced-rate / exempt goods)", head_inv),
+		(11, 18, "LINE  (SRO columns only for reduced-rate / exempt goods)", head_inv),
 	]
 	fill_for = {}
 	for c1, c2, cap, fill in groups:
@@ -725,12 +747,20 @@ def build_template(lists):
 			c.border = box
 			if k == "date":
 				c.number_format = "DD-MM-YYYY"
-			elif k in ("qty", "price", "disc_rs", "retail"):
+			elif k in ("qty", "price", "value", "disc_rs", "retail"):
 				c.number_format = "#,##0.00"
 			elif k == "rate":
 				c.number_format = "0.##"
 			elif k in text_cols:
 				c.number_format = "@"
+
+	# sample row (grey, Remarks start with SAMPLE -> ignored on upload)
+	if sample:
+		grey = PatternFill("solid", fgColor="E7E6E6")
+		for j, (_h, k, _w, _t) in enumerate(FIELDS, 1):
+			c = ws.cell(row=3, column=j, value=sample.get(k))
+			c.fill = grey
+			c.font = Font(name=F, italic=True, color="595959")
 
 	# hidden lists sheet (drop-down sources)
 	wl = wb.create_sheet("Lists")
@@ -749,7 +779,6 @@ def build_template(lists):
 		("province", "Province"),
 		("item_name", "Item Names"),
 		("sale_type", "Sale Type"),
-		("template", "Tax Template"),
 	):
 		if list_name in letters and letters[list_name][1]:
 			lc, n = letters[list_name]
@@ -757,6 +786,19 @@ def build_template(lists):
 			dv.showErrorMessage = False  # new customers / items may be typed
 			ws.add_data_validation(dv)
 			dv.add(f"{col_of[key]}3:{col_of[key]}{last}")
+
+	# HS code format check: 0000.0000
+	hs_col = col_of["hs"]
+	dv = DataValidation(
+		type="custom",
+		formula1=f'OR({hs_col}3="",AND(LEN({hs_col}3)=9,MID({hs_col}3,5,1)=".",ISNUMBER(--SUBSTITUTE({hs_col}3,".",""))))',
+		allow_blank=True,
+	)
+	dv.error = "HS Code format is 0000.0000 (four digits, a dot, four digits), e.g. 8507.1010"
+	dv.errorTitle = "HS Code format"
+	dv.showErrorMessage = True
+	ws.add_data_validation(dv)
+	dv.add(f"{hs_col}3:{hs_col}{last}")
 
 	# print: one page wide, landscape
 	ws.page_setup.orientation = "landscape"
@@ -770,6 +812,52 @@ def build_template(lists):
 	out = BytesIO()
 	wb.save(out)
 	return out.getvalue()
+
+
+def _sample_row(company):
+	"""Sample line from the latest invoice reported to FBR (else a generic one)."""
+	inv = frappe.get_all(
+		"Sales Invoice",
+		filters={"company": company, "docstatus": 1, "is_return": 0, "di_integration_id": ["is", "set"]},
+		fields=["name", "po_no", "posting_date", "customer", "di_destination_province"],
+		order_by="posting_date desc, creation desc",
+		limit=1,
+	)
+	note = "SAMPLE - shows the format; rows whose Remarks start with SAMPLE are ignored on upload."
+	if not inv:
+		return {"ref": "SAMPLE-0001", "date": datetime.date.today(), "qty": 1, "rate": 18, "remarks": note}
+	inv = inv[0]
+	cust = frappe.db.get_value("Customer", inv.customer, ["ntn_cnic", "province"], as_dict=True) or {}
+	line = frappe.get_all(
+		"Sales Invoice Item",
+		filters={"parent": inv.name},
+		fields=["item_code", "item_name", "qty", "price_list_rate", "net_amount", "di_hs_code", "di_sale_type"],
+		order_by="idx asc",
+		limit=1,
+	)[0]
+	rate = frappe.db.sql(
+		"""select d.rate from `tabItem Wise Tax Detail` d join `tabSales Taxes and Charges` t on t.name = d.tax_row
+		where d.parent = %s and d.item_row is not null and t.di_tax_type = 'Sales Tax' and d.rate > 0 limit 1""",
+		inv.name,
+	)
+	price = flt(line.price_list_rate)
+	retail = price * flt(line.qty)
+	return {
+		"ref": inv.po_no or inv.name,
+		"date": inv.posting_date,
+		"province": inv.di_destination_province or cust.get("province"),
+		"ntn": cust.get("ntn_cnic"),
+		"customer": inv.customer,
+		"item_name": line.item_name,
+		"hs": line.di_hs_code,
+		"sale_type": line.di_sale_type,
+		"qty": flt(line.qty),
+		"value": flt(line.net_amount),
+		"rate": flt(rate[0][0]) if rate else 18,
+		"retail": retail if line.di_sale_type == "3rd Schedule Goods" else flt(line.net_amount),
+		"disc_rs": flt(retail - flt(line.net_amount), 2) or None,
+		"remarks": note,
+	}
 
 
 @frappe.whitelist()
@@ -787,13 +875,7 @@ def download_template():
 			for s in ("3rd Schedule Goods", "Goods at standard rate (default)", "Goods at Reduced Rate", "Exempt goods")
 			if frappe.db.exists("Sale Type", s)
 		],
-		"Tax Template": frappe.get_all(
-			"Sales Taxes and Charges Template",
-			filters={"company": company, "disabled": 0},
-			pluck="name",
-			order_by="name asc",
-		),
 	}
-	frappe.response["filename"] = "DI_Invoice_Upload.xlsx"
-	frappe.response["filecontent"] = build_template(lists)
+	frappe.response["filename"] = "DI_Invoice_Upload_Template.xlsx"
+	frappe.response["filecontent"] = build_template(lists, _sample_row(company))
 	frappe.response["type"] = "binary"
