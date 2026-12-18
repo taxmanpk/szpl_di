@@ -14,7 +14,10 @@ before_job = ["szpl_di.fbr_lines.apply_patch"]
 
 doc_events = {
 	"Sales Invoice": {
-		"before_validate": "szpl_di.fbr_lines.third_schedule_sales_tax",
+		"before_validate": [
+			"szpl_di.fbr_lines.third_schedule_sales_tax",
+			"szpl_di.pos_lines.pos_service_fee",
+		],
 		"validate": [
 			"szpl_di.fbr_lines.fill_di_item_fields",
 			# blocks double reporting; runs before kodlyft's before_submit posts to FBR

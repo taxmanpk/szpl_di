@@ -143,7 +143,8 @@ def validate_before_submit(doc, method=None):
 		if msg:
 			frappe.throw(msg, title=_("Duplicate invoice - not reported to FBR"))
 
-		if REPEAT_OK not in (doc.get("remarks") or "").upper():
+		# Counter (POS) sales: walk-in customers often buy the same item twice a day.
+		if not doc.get("is_pos") and REPEAT_OK not in (doc.get("remarks") or "").upper():
 			c = same_sale_conflict(doc)
 			if c:
 				frappe.throw(
@@ -154,7 +155,7 @@ def validate_before_submit(doc, method=None):
 					title=_("Possible duplicate - not reported to FBR"),
 				)
 
-		similar = same_month_warning(doc)
+		similar = None if doc.get("is_pos") else same_month_warning(doc)
 		if similar:
 			frappe.msgprint(
 				_("Note: same customer and same total this month on {0}. Check it is not the same sale.").format(
