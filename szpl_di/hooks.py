@@ -1,5 +1,16 @@
 app_name = "szpl_di"
 app_title = "SZPL DI"
+
+# Home-page (desktop) tile for the counter POS. Opens the "POS Dashboard" workspace
+# (created on the site 18 Dec 2026: Point of Sale, POS sales, opening/closing entries, ...).
+add_to_apps_screen = [
+	{
+		"name": "szpl_di",
+		"logo": "/assets/szpl_di/js/pos-logo.svg",
+		"title": "POS",
+		"route": "/desk/pos-dashboard",
+	}
+]
 app_publisher = "ARCO"
 app_description = "SZPL add-on for kodlyft DI: ERPNext 16 tax details, 3rd Schedule retail price, HS UoM"
 app_email = "arcocmas@gmail.com"
