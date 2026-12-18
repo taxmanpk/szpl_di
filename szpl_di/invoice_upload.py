@@ -55,6 +55,7 @@ FIELDS = [
 	("Rate (%)", "rate", 8, "Sales tax rate in percent, e.g. 18, 10, 0. Must match a tax template in ERPNext; blank = the item's own rate."),
 	("Fixed / Notified Value or Retail Price", "retail", 14, "Whole line, excluding sales tax. Third Schedule goods: retail price x qty (e.g. 32,900 for 2 x 16,450); sales tax = Rate x this value, before discount. Discount = this value - Value Excl. ST (worked out automatically). Other goods: same as the value excluding sales tax (may be left blank - filled automatically)."),
 	("Discount (Rs.)", "disc_rs", 12, "Discount for the WHOLE line in rupees (e.g. 2,925). Must equal Retail Price - Value Excl. ST when all three are given. Blank = worked out automatically (Retail Price - Value Excl. ST)."),
+	("Sales Tax", "st_amt", 12, "Sales tax for the WHOLE line in rupees, as on your invoice. Third Schedule goods: Retail Price x Rate (before discount), e.g. 22,500 x 18% = 4,050. Other goods: Value Excl. ST x Rate. A difference of up to Re 1 is accepted (rounding) and the exact figure is reported to FBR; a bigger difference stops the row. Blank = worked out automatically."),
 	("SRO Schedule No", "sch", 20, "Only for reduced-rate or exempt goods: e.g. EIGHTH SCHEDULE Table 1 / SIXTH SCHEDULE. Blank = the item's own (ERPNext)."),
 	("SRO Item Serial No", "ser", 10, "Only for reduced-rate or exempt goods: e.g. 90. Blank = the item's own (ERPNext)."),
 	("Remarks", "remarks", 20, "Optional."),
@@ -78,6 +79,10 @@ ALIASES = {
 	"province": "province",
 	"destination of supply": "province",
 	"rate": "rate",
+	"sales tax": "st_amt",
+	"sales tax amount": "st_amt",
+	"st amount": "st_amt",
+	"sales tax (rs.)": "st_amt",
 	"st rate": "rate",
 	"st rate (%)": "rate",
 	"retail price": "retail",
@@ -701,6 +706,34 @@ def _build_invoice(company, ref, customer, lines, codes):
 			)
 		unit_list = list_total / qty
 		unit_rate = flt(value / qty, 2)
+		if abs(unit_rate * qty - value) >= 0.01:
+			notes.append(
+				_("row {0}: value {1} reported as {2} (unit price rounded to paisa)").format(
+					line["row"], flt(value, 2), flt(unit_rate * qty, 2)
+				)
+			)
+		# sales tax on the sheet vs. the figure that will be reported
+		st_in = line.get("st_amt")
+		if st_in not in (None, ""):
+			tpl = item.get("item_tax_template") or frappe.db.get_value(
+				"Item Tax", {"parent": item.item_code, "parenttype": "Item"}, "item_tax_template"
+			)
+			st_rate = rate if rate is not None else (_template_st_rate(tpl, _st_account(company)) if tpl else None)
+			if st_rate is not None:
+				base = flt(unit_list, 2) * qty if sale_type == "3rd Schedule Goods" else unit_rate * qty
+				expected = flt(base * st_rate / 100, 2)
+				diff = abs(flt(st_in) - expected)
+				if diff > 1:
+					frappe.throw(
+						_("Row {0}: Sales Tax {1} on the sheet, but {2} x {3}% = {4} - check the Sales Tax, Rate or {5}").format(
+							line["row"], flt(st_in, 2), flt(base, 2), st_rate, expected,
+							_("Retail Price") if sale_type == "3rd Schedule Goods" else _("Value Excl. ST"),
+						)
+					)
+				if diff >= 0.01:
+					notes.append(
+						_("row {0}: sales tax {1} on the sheet, {2} reported (rounding)").format(line["row"], flt(st_in, 2), expected)
+					)
 		item.price_list_rate = flt(unit_list, 2)
 		item.discount_percentage = 0
 		item.discount_amount = flt(unit_list - unit_rate, 2)
@@ -770,7 +803,7 @@ def _precheck_lines(lines):
 				warn.append(w)
 		if flt(line.get("qty")) <= 0:
 			frappe.throw(_("Row {0}: Qty must be more than zero (credit notes are not uploaded here)").format(r))
-		for k, label in (("value", "Value Excl. ST"), ("retail", "Retail Price"), ("disc_rs", "Discount")):
+		for k, label in (("value", "Value Excl. ST"), ("retail", "Retail Price"), ("disc_rs", "Discount"), ("st_amt", "Sales Tax")):
 			if line.get(k) not in (None, "") and flt(line.get(k)) < 0:
 				frappe.throw(_("Row {0}: {1} cannot be negative").format(r, label))
 		rate = _pct(line.get("rate"))
@@ -862,7 +895,7 @@ def build_template(lists, sample=None):
 		(1, 3, "INVOICE", head_inv),
 		(4, 7, "CUSTOMER  (key = NTN/CNIC; other details only for a NEW customer)", head_cust),
 		(8, 10, "ITEM  (key = Item Name; details only for a NEW item)", head_item),
-		(11, 18, "LINE  (SRO columns only for reduced-rate / exempt goods)", head_inv),
+		(11, 19, "LINE  (SRO columns only for reduced-rate / exempt goods)", head_inv),
 	]
 	fill_for = {}
 	for c1, c2, cap, fill in groups:
@@ -898,7 +931,7 @@ def build_template(lists, sample=None):
 			c.protection = Protection(locked=False)  # data can be typed; format is locked by sheet protection
 			if k == "date":
 				c.number_format = "DD-MM-YYYY"
-			elif k in ("qty", "price", "value", "disc_rs", "retail"):
+			elif k in ("qty", "price", "value", "disc_rs", "retail", "st_amt"):
 				c.number_format = "#,##0.00"
 			elif k == "rate":
 				c.number_format = "0.##"
@@ -952,7 +985,7 @@ def build_template(lists, sample=None):
 		"NTN / CNIC", "NTN: 7 characters (check digit allowed, e.g. 2217519-9). CNIC: 13 digits (dashes allowed).")
 	_rule("date", "OR(X3=\"\",AND(ISNUMBER(X3),X3<=TODAY()))", "Invoice Date", "Enter a real date (dd-mm-yyyy), not in the future.")
 	_rule("qty", 'OR(X3="",AND(ISNUMBER(X3),X3>0))', "Qty", "Quantity must be a number more than zero.")
-	for k in ("value", "retail", "disc_rs"):
+	for k in ("value", "retail", "disc_rs", "st_amt"):
 		_rule(k, 'OR(X3="",AND(ISNUMBER(X3),X3>=0))', "Amount", "Enter an amount (number, not negative), without commas typed as text.")
 	_rule("rate", 'OR(X3="",AND(ISNUMBER(X3),X3>=0,X3<=100))', "Rate (%)", "Sales tax rate as a number, e.g. 18, 10 or 0.")
 
