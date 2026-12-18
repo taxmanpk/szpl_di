@@ -37,7 +37,7 @@
 		const esc = frappe.utils.escape_html;
 		const rows = (data.results || [])
 			.map((x) => {
-				const color = x.status === "Draft" ? (String(x.message).includes("Invalid") || String(x.message).includes("failed") ? "orange" : "green") : x.status === "Skipped" ? "gray" : "red";
+				const color = x.status === "Ready" ? "green" : x.status === "Draft" ? "orange" : x.status === "Skipped" ? "gray" : "red";
 				const link = x.invoice ? `<a href="/app/sales-invoice/${encodeURIComponent(x.invoice)}">${esc(x.invoice)}</a>` : "";
 				return `<tr><td>${esc(x.ref)}</td><td>${link}</td><td>${esc(x.customer || "")}</td>
 					<td style="text-align:right">${x.grand_total ? format_currency(x.grand_total) : ""}</td>
@@ -53,7 +53,7 @@
 			<table class="table table-bordered table-sm" style="font-size:12px">
 			<thead><tr><th>Invoice Ref</th><th>Draft</th><th>Customer</th><th>Grand Total</th><th>Status</th><th>Message</th></tr></thead>
 			<tbody>${rows}</tbody></table>
-			<p class="text-muted small">${__("Drafts are not reported to FBR. Open each, check it and Submit - submitting posts it to FBR.")}</p>`;
+			<p class="text-muted small">${__("Ready = FBR accepted the check; open it and Submit to report it. Rejected = nothing was saved; fix the row in the sheet and upload again. Nothing is reported to FBR until you Submit.")}</p>`;
 		const d = new frappe.ui.Dialog({ title: __("DI Excel upload - result"), size: "extra-large" });
 		d.$body.html(html);
 		d.show();
