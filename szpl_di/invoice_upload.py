@@ -19,8 +19,9 @@ one invoice (date and customer from its first row). Columns:
   Sale Type, Price required; SRO details for reduced-rate/exempt goods) and its
   price added to the selling price list. Existing items are never changed.
 * Value Excl. ST = line value after discount (FBR "Value of Sales Excluding
-  Sales Tax"); blank -> Retail Price (or price list x Qty). Discount is not a
-  column: it is Retail Price - Value Excl. ST (old sheets with a Discount column still load).
+  Sales Tax"); blank -> Retail Price (or price list x Qty) - Discount. Discount
+  (Rs.) is optional: blank = Retail Price - Value Excl. ST; if given with both
+  values it must agree with them.
 * An Invoice Ref already used on a non-cancelled Sales Invoice is skipped.
 * Every row is checked before anything is created (dates, amounts, NTN/CNIC,
   HS code, rates against sale type, registration, destination province).
@@ -53,6 +54,7 @@ FIELDS = [
 	("Value Excl. ST", "value", 13, "Value of sales excluding sales tax for the WHOLE line, AFTER discount (FBR 'Value of Sales Excluding Sales Tax'), e.g. 22,500 - 2,925 = 19,575. Blank = Retail Price (or price list x Qty), i.e. no discount."),
 	("Rate (%)", "rate", 8, "Sales tax rate in percent, e.g. 18, 10, 0. Must match a tax template in ERPNext; blank = the item's own rate."),
 	("Fixed / Notified Value or Retail Price", "retail", 14, "Whole line, excluding sales tax. Third Schedule goods: retail price x qty (e.g. 32,900 for 2 x 16,450); sales tax = Rate x this value, before discount. Discount = this value - Value Excl. ST (worked out automatically). Other goods: same as the value excluding sales tax (may be left blank - filled automatically)."),
+	("Discount (Rs.)", "disc_rs", 12, "Discount for the WHOLE line in rupees (e.g. 2,925). Must equal Retail Price - Value Excl. ST when all three are given. Blank = worked out automatically (Retail Price - Value Excl. ST)."),
 	("SRO Schedule No", "sch", 20, "Only for reduced-rate or exempt goods: e.g. EIGHTH SCHEDULE Table 1 / SIXTH SCHEDULE. Blank = the item's own (ERPNext)."),
 	("SRO Item Serial No", "ser", 10, "Only for reduced-rate or exempt goods: e.g. 90. Blank = the item's own (ERPNext)."),
 	("Remarks", "remarks", 20, "Optional."),
@@ -775,6 +777,15 @@ def _precheck_lines(lines):
 		else:
 			sale_type = line.get("sale_type")
 		value, retail = flt(line.get("value")), flt(line.get("retail"))
+		disc = flt(line.get("disc_rs"))
+		if value and retail and line.get("disc_rs") not in (None, "") and abs(retail - disc - value) > 1:
+			frappe.throw(
+				_("Row {0}: Retail Price {1} - Discount {2} = {3}, but Value Excl. ST is {4} - correct one of them").format(
+					r, retail, disc, flt(retail - disc, 2), value
+				)
+			)
+		if retail and disc > retail:
+			frappe.throw(_("Row {0}: Discount {1} is more than the Retail Price {2}").format(r, disc, retail))
 		if sale_type == "3rd Schedule Goods" and value and retail and value > retail + 1:
 			frappe.throw(_("Row {0}: Third Schedule - Value Excl. ST {1} is more than the Retail Price {2}").format(r, value, retail))
 		if sale_type == "Exempt goods" and rate not in (None, 0):
@@ -833,7 +844,7 @@ def build_template(lists, sample=None):
 		(1, 3, "INVOICE", head_inv),
 		(4, 7, "CUSTOMER  (key = NTN/CNIC; other details only for a NEW customer)", head_cust),
 		(8, 10, "ITEM  (key = Item Name; details only for a NEW item)", head_item),
-		(11, 17, "LINE  (SRO columns only for reduced-rate / exempt goods)", head_inv),
+		(11, 18, "LINE  (SRO columns only for reduced-rate / exempt goods)", head_inv),
 	]
 	fill_for = {}
 	for c1, c2, cap, fill in groups:
@@ -919,7 +930,7 @@ def build_template(lists, sample=None):
 		"NTN / CNIC", "NTN: 7 characters (check digit allowed, e.g. 2217519-9). CNIC: 13 digits (dashes allowed).")
 	_rule("date", "OR(X3=\"\",AND(ISNUMBER(X3),X3<=TODAY()))", "Invoice Date", "Enter a real date (dd-mm-yyyy), not in the future.")
 	_rule("qty", 'OR(X3="",AND(ISNUMBER(X3),X3>0))', "Qty", "Quantity must be a number more than zero.")
-	for k in ("value", "retail"):
+	for k in ("value", "retail", "disc_rs"):
 		_rule(k, 'OR(X3="",AND(ISNUMBER(X3),X3>=0))', "Amount", "Enter an amount (number, not negative), without commas typed as text.")
 	_rule("rate", 'OR(X3="",AND(ISNUMBER(X3),X3>=0,X3<=100))', "Rate (%)", "Sales tax rate as a number, e.g. 18, 10 or 0.")
 
@@ -991,6 +1002,7 @@ def _sample_row(company):
 		"value": flt(line.net_amount),
 		"rate": flt(rate[0][0]) if rate else 18,
 		"retail": retail if line.di_sale_type == "3rd Schedule Goods" else flt(line.net_amount),
+		"disc_rs": (flt(retail - flt(line.net_amount), 2) or None) if line.di_sale_type == "3rd Schedule Goods" else None,
 		"remarks": note,
 	}
 
