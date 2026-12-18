@@ -55,7 +55,7 @@ FIELDS = [
 	("Rate (%)", "rate", 8, "Sales tax rate in percent, e.g. 18, 10, 0. Must match a tax template in ERPNext; blank = the item's own rate."),
 	("Fixed / Notified Value or Retail Price", "retail", 14, "Whole line, excluding sales tax. Third Schedule goods: retail price x qty (e.g. 32,900 for 2 x 16,450); sales tax = Rate x this value, before discount. Discount = this value - Value Excl. ST (worked out automatically). Other goods: same as the value excluding sales tax (may be left blank - filled automatically)."),
 	("Discount (Rs.)", "disc_rs", 12, "Discount for the WHOLE line in rupees (e.g. 2,925). Must equal Retail Price - Value Excl. ST when all three are given. Blank = worked out automatically (Retail Price - Value Excl. ST)."),
-	("Sales Tax", "st_amt", 12, "Sales tax for the WHOLE line in rupees, as on your invoice. Third Schedule goods: Retail Price x Rate (before discount), e.g. 22,500 x 18% = 4,050. Other goods: Value Excl. ST x Rate. A difference of up to Re 1 is accepted (rounding) and the exact figure is reported to FBR; a bigger difference stops the row. Blank = worked out automatically."),
+	("Sales Tax", "st_amt", 12, "Sales tax for the WHOLE line in rupees, as on your invoice. Third Schedule goods: Retail Price x Rate (before discount), e.g. 22,500 x 18% = 4,050. Other goods: Value Excl. ST x Rate. Filled in automatically from Rate (%) (green cells) - you may overtype it with the figure on your invoice: a difference of up to Re 1 is accepted (rounding) and the exact figure is reported to FBR; a bigger difference stops the row."),
 	("SRO Schedule No", "sch", 20, "Only for reduced-rate or exempt goods: e.g. EIGHTH SCHEDULE Table 1 / SIXTH SCHEDULE. Blank = the item's own (ERPNext)."),
 	("SRO Item Serial No", "ser", 10, "Only for reduced-rate or exempt goods: e.g. 90. Blank = the item's own (ERPNext)."),
 	("Remarks", "remarks", 20, "Optional."),
@@ -867,6 +867,14 @@ def _clean(e):
 # ---------------------------------------------------------------------------
 # Template download: ONE visible sheet; drop-down lists on a hidden sheet
 # ---------------------------------------------------------------------------
+def _st_formula(r, col_of):
+	v, rate, retail = col_of["value"], col_of["rate"], col_of["retail"]
+	return (
+		f'=IF(OR({rate}{r}="",AND({v}{r}="",{retail}{r}="")),"",'
+		f'ROUND(IF({retail}{r}<>"",{retail}{r},{v}{r})*{rate}{r}/100,2))'
+	)
+
+
 def build_template(lists, sample=None):
 	"""lists: {"Customers": [...], "Items": [...], "Item Names": [...], "Registration": [...],
 	"Tax Category": [...], "Province": [...], "Sale Type": [...], "Tax Template": [...]}"""
@@ -882,6 +890,11 @@ def build_template(lists, sample=None):
 	head_item = PatternFill("solid", fgColor="375623")
 	head_inv = PatternFill("solid", fgColor="404040")
 	inp = PatternFill("solid", fgColor="FFF2CC")
+	auto = PatternFill("solid", fgColor="E2EFDA")  # light green = worked out automatically
+	from openpyxl.utils import get_column_letter
+
+	col_idx = {k: j for j, (_h, k, _w, _t) in enumerate(FIELDS, 1)}
+	col_of = {k: get_column_letter(j) for k, j in col_idx.items()}
 	thin = Side(style="thin", color="BFBFBF")
 	box = Border(left=thin, right=thin, top=thin, bottom=thin)
 	last = 1000
@@ -937,12 +950,17 @@ def build_template(lists, sample=None):
 				c.number_format = "0.##"
 			elif k in text_cols:
 				c.number_format = "@"
+		# Sales Tax works itself out from the Rate: Retail Price x Rate (Third Schedule,
+		# before discount); for other goods Retail = Value, so Value x Rate. Can be overtyped.
+		c = ws.cell(row=r, column=col_idx["st_amt"])
+		c.value = _st_formula(r, col_of)
+		c.fill = auto
 
 	# sample row (grey, Remarks start with SAMPLE -> ignored on upload)
 	if sample:
 		grey = PatternFill("solid", fgColor="E7E6E6")
 		for j, (_h, k, _w, _t) in enumerate(FIELDS, 1):
-			c = ws.cell(row=3, column=j, value=sample.get(k))
+			c = ws.cell(row=3, column=j, value=_st_formula(3, col_of) if k == "st_amt" else sample.get(k))
 			c.fill = grey
 			c.font = Font(name=F, italic=True, color="595959")
 
