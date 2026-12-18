@@ -94,6 +94,7 @@ DEFAULT_ITEM_GROUP = {
 	"Goods at Reduced Rate": "Solar Panels",
 }
 MAX_FBR_CHECKS = 60
+TEMPLATE_PASSWORD = "arco"  # protects layout/formats only - not a security password
 
 
 # ---------------------------------------------------------------------------
@@ -207,7 +208,7 @@ def _group(rows):
 		line = {}
 		for k, j in colmap.items():
 			v = row[j] if j < len(row) else None
-			line[k] = v.strip() if isinstance(v, str) else v
+			line[k] = _as_text(k, v)
 		ref = str(line.get("ref") or "").strip()
 		if not ref and not (line.get("item_code") or line.get("item_name")):  # empty row
 			continue
@@ -220,6 +221,23 @@ def _group(rows):
 		existing = next((k for k in groups if k.upper() == ref.upper()), None)
 		groups.setdefault(existing or ref, []).append(line)
 	return groups, errors
+
+
+TEXT_KEYS = {"ref", "ntn", "hs", "ser", "sch"}
+
+
+def _as_text(key, v):
+	"""Text columns keep their meaning even if Excel turned them into numbers
+	(e.g. pasted from another sheet): 938.0 -> "938", HS 8507.101 -> "8507.1010"."""
+	if isinstance(v, str):
+		return v.strip()
+	if key not in TEXT_KEYS or v is None or isinstance(v, bool):
+		return v
+	if isinstance(v, (int, float)):
+		if key == "hs":
+			return f"{float(v):09.4f}"
+		return str(int(v)) if float(v).is_integer() else str(v)
+	return v
 
 
 def _company():
@@ -823,7 +841,7 @@ def build_template(lists, sample=None):
 
 	from openpyxl import Workbook
 	from openpyxl.comments import Comment
-	from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+	from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
 	from openpyxl.worksheet.datavalidation import DataValidation
 
 	F = "Arial"
@@ -869,11 +887,15 @@ def build_template(lists, sample=None):
 
 	text_cols = {"ref", "ntn", "hs", "ser"}
 	for r in range(3, last + 1):
+		# whole row unlocked (also the empty columns to the right), so Excel lets the
+		# user delete or insert entire rows while the sheet is protected
+		ws.row_dimensions[r].protection = Protection(locked=False)
 		for j, (_h, k, _w, _t) in enumerate(FIELDS, 1):
 			c = ws.cell(row=r, column=j)
 			c.font = Font(name=F)
 			c.fill = inp
 			c.border = box
+			c.protection = Protection(locked=False)  # data can be typed; format is locked by sheet protection
 			if k == "date":
 				c.number_format = "DD-MM-YYYY"
 			elif k in ("qty", "price", "value", "disc_rs", "retail"):
@@ -946,6 +968,24 @@ def build_template(lists, sample=None):
 	dv.showErrorMessage = True
 	ws.add_data_validation(dv)
 	dv.add(f"{hs_col}3:{hs_col}{last}")
+
+	# Lock formats: input cells stay editable, but cell formats (text / date / number),
+	# headers, columns and drop-downs cannot be changed. Rows may be inserted/deleted.
+	ws.protection.sheet = True
+	ws.protection.password = TEMPLATE_PASSWORD
+	ws.protection.formatCells = True  # True = NOT allowed (openpyxl: protected)
+	ws.protection.formatColumns = False  # column widths may be changed
+	ws.protection.formatRows = False
+	ws.protection.insertRows = False
+	ws.protection.deleteRows = False
+	ws.protection.insertColumns = True
+	ws.protection.deleteColumns = True
+	ws.protection.sort = False
+	ws.protection.autoFilter = False
+	ws.protection.selectLockedCells = False
+	ws.protection.selectUnlockedCells = False
+	wb.security.workbookPassword = TEMPLATE_PASSWORD
+	wb.security.lockStructure = True  # hidden Lists sheet cannot be unhidden or changed
 
 	# print: one page wide, landscape
 	ws.page_setup.orientation = "landscape"
