@@ -19,7 +19,8 @@ one invoice (date and customer from its first row). Columns:
   Sale Type, Price required; SRO details for reduced-rate/exempt goods) and its
   price added to the selling price list. Existing items are never changed.
 * Value Excl. ST = line value after discount (FBR "Value of Sales Excluding
-  Sales Tax"); blank -> Retail Price (or price list x Qty) - Discount.
+  Sales Tax"); blank -> Retail Price (or price list x Qty). Discount is not a
+  column: it is Retail Price - Value Excl. ST (old sheets with a Discount column still load).
 * An Invoice Ref already used on a non-cancelled Sales Invoice is skipped.
 * Invoices are created as DRAFTS and checked with FBR validation (no posting).
   Submitting a draft posts it to FBR (Auto Post on Submit).
@@ -45,10 +46,9 @@ FIELDS = [
 	("HS Code", "hs", 11, "New item only: FBR HS code in the format 0000.0000 - four digits, a dot, four digits (e.g. 8507.1010 lead-acid batteries, 8504.4090 inverters, 8541.4300 solar panels)."),
 	("Sale Type", "sale_type", 24, "New item only: 3rd Schedule Goods / Goods at standard rate (default) / Goods at Reduced Rate / Exempt goods."),
 	("Qty", "qty", 7, "Quantity."),
-	("Value Excl. ST", "value", 13, "Value of sales excluding sales tax for the WHOLE line, AFTER discount (FBR 'Value of Sales Excluding Sales Tax'), e.g. 22,500 - 2,925 = 19,575. Blank = Retail Price (or price list x Qty) - Discount."),
+	("Value Excl. ST", "value", 13, "Value of sales excluding sales tax for the WHOLE line, AFTER discount (FBR 'Value of Sales Excluding Sales Tax'), e.g. 22,500 - 2,925 = 19,575. Blank = Retail Price (or price list x Qty), i.e. no discount."),
 	("Rate (%)", "rate", 8, "Sales tax rate in percent, e.g. 18, 10, 0. Must match a tax template in ERPNext; blank = the item's own rate."),
-	("Fixed / Notified Value or Retail Price", "retail", 14, "Whole line, excluding sales tax. Third Schedule goods: retail price x qty (e.g. 32,900 for 2 x 16,450); sales tax = Rate x this value, before discount. Other goods: same as the value excluding sales tax (may be left blank - filled automatically)."),
-	("Discount (Rs.)", "disc_rs", 12, "Optional: discount for the whole line in rupees (e.g. 2,925)."),
+	("Fixed / Notified Value or Retail Price", "retail", 14, "Whole line, excluding sales tax. Third Schedule goods: retail price x qty (e.g. 32,900 for 2 x 16,450); sales tax = Rate x this value, before discount. Discount = this value - Value Excl. ST (worked out automatically). Other goods: same as the value excluding sales tax (may be left blank - filled automatically)."),
 	("SRO Schedule No", "sch", 20, "Only for reduced-rate or exempt goods: e.g. EIGHTH SCHEDULE Table 1 / SIXTH SCHEDULE. Blank = the item's own (ERPNext)."),
 	("SRO Item Serial No", "ser", 10, "Only for reduced-rate or exempt goods: e.g. 90. Blank = the item's own (ERPNext)."),
 	("Remarks", "remarks", 20, "Optional."),
@@ -715,7 +715,7 @@ def build_template(lists, sample=None):
 		(1, 3, "INVOICE", head_inv),
 		(4, 7, "CUSTOMER  (key = NTN/CNIC; other details only for a NEW customer)", head_cust),
 		(8, 10, "ITEM  (key = Item Name; details only for a NEW item)", head_item),
-		(11, 18, "LINE  (SRO columns only for reduced-rate / exempt goods)", head_inv),
+		(11, 17, "LINE  (SRO columns only for reduced-rate / exempt goods)", head_inv),
 	]
 	fill_for = {}
 	for c1, c2, cap, fill in groups:
@@ -855,7 +855,6 @@ def _sample_row(company):
 		"value": flt(line.net_amount),
 		"rate": flt(rate[0][0]) if rate else 18,
 		"retail": retail if line.di_sale_type == "3rd Schedule Goods" else flt(line.net_amount),
-		"disc_rs": flt(retail - flt(line.net_amount), 2) or None,
 		"remarks": note,
 	}
 
