@@ -22,8 +22,12 @@ one invoice (date and customer from its first row). Columns:
   Sales Tax"); blank -> Retail Price (or price list x Qty). Discount is not a
   column: it is Retail Price - Value Excl. ST (old sheets with a Discount column still load).
 * An Invoice Ref already used on a non-cancelled Sales Invoice is skipped.
-* Invoices are created as DRAFTS and checked with FBR validation (no posting).
-  Submitting a draft posts it to FBR (Auto Post on Submit).
+* Every row is checked before anything is created (dates, amounts, NTN/CNIC,
+  HS code, rates against sale type, registration, destination province).
+* Each invoice is then checked with FBR validation (no posting). Only invoices
+  FBR accepts are kept, as DRAFTS ("Ready"); a rejected invoice is not saved at
+  all (no draft, no new customer or item, no log) - fix the sheet and upload again.
+  Submitting a Ready draft posts it to FBR (Auto Post on Submit).
 """
 
 import datetime
@@ -40,7 +44,7 @@ FIELDS = [
 	("Destination Province", "province", 16, "Destination of supply (FBR buyer province), e.g. PUNJAB, SINDH. Blank = the customer's province in ERPNext. Also used as the province of a NEW customer."),
 	("NTN/CNIC", "ntn", 15, "KEY for the customer: NTN (7 characters, check digit allowed e.g. 2217519-9) or 13-digit CNIC. ERPNext finds the customer by this number; if none has it, a new customer is created."),
 	("Customer", "customer", 32, "Customer name. Used for a NEW customer, or to find a customer that has no NTN/CNIC in ERPNext (small spelling differences are accepted)."),
-	("Registration", "reg", 13, "New customer only: Registered / Unregistered (sales tax). Sets a starting tax category (Registered -> Corporate, Unregistered -> Unregistered); finalise it in ERPNext (group 'To Confirm')."),
+	("Registration", "reg", 13, "Registered / Unregistered (sales tax). Required for a NEW customer and for a customer that has none in ERPNext (it is then saved on the customer). If given, it must agree with ERPNext. A new customer gets a starting tax category (Registered -> Corporate, Unregistered -> Unregistered); finalise it in ERPNext (group 'To Confirm')."),
 	("Address", "address", 26, "New customer only; optional, a short address is fine."),
 	("Item Name", "item_name", 34, "KEY for the item: ERPNext finds the item by its name (pick from the list). A name not in ERPNext creates a NEW item (code given automatically) - then fill HS Code, Sale Type and Price."),
 	("HS Code", "hs", 11, "New item only: FBR HS code in the format 0000.0000 - four digits, a dot, four digits (e.g. 8507.1010 lead-acid batteries, 8504.4090 inverters, 8541.4300 solar panels)."),
@@ -114,21 +118,30 @@ def import_invoices(file_url, validate_fbr=1):
 				results.append(res)
 				continue
 			_check_ref_rows(ref, lines)
+			warn = _precheck_lines(lines)
 
 			new = []
 			customer = _ensure_customer(lines[0], company, new)
 			codes = [_ensure_item(line, company, new) for line in lines]
+			_check_destination(lines[0], customer)
 			si = _build_invoice(company, ref, customer, lines, codes)
 			si.insert()
+			msgs = list(new) + list(si.flags.get("upload_notes") or []) + warn
+			note = ("; ".join(msgs) + ". ") if msgs else ""
+			if do_fbr:
+				ok, fbr_msg = _fbr_check(si)
+				if not ok:
+					# nothing is kept: no draft, no new customer/item, no log - fix the sheet and upload again
+					frappe.db.rollback()
+					res.update(customer=customer, status="Rejected",
+						message=_("Not saved. {0} {1}").format(fbr_msg, _fix_hint(fbr_msg)).strip())
+					results.append(res)
+					continue
+				note += fbr_msg
 			frappe.db.commit()
 			created.extend(new)
-			res.update(invoice=si.name, customer=si.customer, grand_total=si.grand_total, status="Draft")
-			msgs = list(new) + list(si.flags.get("upload_notes") or [])
-			if msgs:
-				res["message"] = "; ".join(msgs) + ". "
-			if do_fbr:
-				res["message"] += _fbr_check(si)
-				frappe.db.commit()
+			res.update(invoice=si.name, customer=si.customer, grand_total=si.grand_total,
+				status="Ready" if do_fbr else "Draft", message=note)
 		except Exception as e:
 			frappe.db.rollback()
 			res.update(status="Error", message=_clean(e))
@@ -234,14 +247,14 @@ def _ensure_customer(line, company, new):
 		if len(found) > 1:
 			frappe.throw(_("Row {0}: NTN/CNIC {1} is on more than one customer ({2}) - fix in ERPNext").format(line["row"], ntn, ", ".join(found)))
 		if found:
-			return found[0]
+			return _sync_registration(found[0], line, new)
 		if not name:
 			frappe.throw(_("Row {0}: no customer has NTN/CNIC {1} - give the Customer name to create it").format(line["row"], ntn))
 		match = _match_customer_name(name)
 		if match:
 			other = frappe.db.get_value("Customer", match, "ntn_cnic")
 			if not other:
-				return match  # existing customer without NTN/CNIC: used as is (not changed)
+				return _sync_registration(match, line, new)  # existing customer without NTN/CNIC
 			frappe.throw(
 				_("Row {0}: customer {1} exists with NTN/CNIC {2}, not {3} - check the number").format(
 					line["row"], match, other, ntn
@@ -252,15 +265,15 @@ def _ensure_customer(line, company, new):
 			frappe.throw(_("Row {0}: NTN/CNIC (or Customer name) required").format(line["row"]))
 		match = _match_customer_name(name)
 		if match:
-			return match
+			return _sync_registration(match, line, new)
 		frappe.throw(_("Row {0}: customer {1} not found - give the NTN/CNIC to create it").format(line["row"], name))
 
 	# create
 	if not (len(ntn) == 7 or (len(ntn) == 13 and ntn.isdigit())):
 		frappe.throw(_("Row {0}: NTN must be 7 characters or CNIC 13 digits: {1}").format(line["row"], line.get("ntn")))
 	reg = str(line.get("reg") or "").strip().title() or None
-	if reg and reg not in ("Registered", "Unregistered"):
-		frappe.throw(_("Row {0}: Registration must be Registered or Unregistered").format(line["row"]))
+	if reg not in ("Registered", "Unregistered"):
+		frappe.throw(_("Row {0}: new customer {1} - Registration (Registered / Unregistered) required").format(line["row"], name))
 	tax_cat = line.get("tax_category") or {"Registered": "Corporate", "Unregistered": "Unregistered"}.get(reg)
 	if tax_cat and not frappe.db.exists("Tax Category", tax_cat):
 		tax_cat = None
@@ -288,6 +301,29 @@ def _ensure_customer(line, company, new):
 	c.insert()
 	new.append(_("new customer {0} (tax category {1} - confirm in ERPNext)").format(c.name, tax_cat or "-"))
 	return c.name
+
+
+def _sync_registration(customer, line, new):
+	"""FBR needs the buyer's registration type. ERPNext's value is used; if ERPNext has
+	none, the sheet's Registration fills it in; if both are given they must agree."""
+	have = frappe.db.get_value("Customer", customer, "registration_type") or ""
+	reg = str(line.get("reg") or "").strip().title()
+	if have and reg and reg != have:
+		frappe.throw(
+			_("Row {0}: customer {1} is {2} in ERPNext but {3} in the sheet - correct one of them").format(
+				line["row"], customer, have, reg
+			)
+		)
+	if not have:
+		if not reg:
+			frappe.throw(
+				_("Row {0}: customer {1} has no Registration in ERPNext - fill Registered / Unregistered in the sheet").format(
+					line["row"], customer
+				)
+			)
+		frappe.db.set_value("Customer", customer, "registration_type", reg)
+		new.append(_("customer {0} set to {1}").format(customer, reg))
+	return customer
 
 
 def _norm_name(v):
@@ -662,14 +698,96 @@ def _fbr_check(si):
 		resp = validate_invoice(si) or {}
 		vr = resp.get("validationResponse") or {}
 		if vr.get("status") == "Valid":
-			return "FBR check: Valid"
+			return True, "FBR check: Valid - submit to report it"
 		errs = [vr.get("error") or ""]
 		for s in vr.get("invoiceStatuses") or []:
 			if s.get("status") != "Valid":
 				errs.append(f"Item {s.get('itemSNo')}: {s.get('errorCode') or ''} {s.get('error') or ''}")
-		return "FBR check: Invalid - " + "; ".join(e for e in errs if e.strip())
+		return False, "FBR check: Invalid - " + "; ".join(e for e in errs if e.strip())
 	except Exception as e:
-		return "FBR check failed: " + _clean(e)
+		return False, "FBR check failed: " + _clean(e)
+
+
+FIX_HINTS = [
+	(("registration",), "Fix: fill the Registration column (Registered / Unregistered) for this customer."),
+	(("ntn", "cnic"), "Fix: check the NTN (7 characters) or CNIC (13 digits)."),
+	(("province",), "Fix: check the Destination Province."),
+	(("hs code", "hscode", "uom", "unit of measure"), "Fix: check the item's HS Code (0000.0000) - wrong HS codes must be corrected on the Item in ERPNext."),
+	(("sro", "schedule", "serial"), "Fix: fill SRO Schedule No and SRO Item Serial No (reduced-rate / exempt goods)."),
+	(("rate",), "Fix: check Rate (%) against the Sale Type (standard 18%, exempt 0%, reduced rate with SRO)."),
+	(("retail", "fixed", "notified"), "Fix: check the Retail Price (Third Schedule: retail x qty, not less than Value Excl. ST)."),
+	(("date",), "Fix: check the Invoice Date."),
+	(("token", "unauthor", "401", "timed out", "connection"), "FBR could not be reached or the token was refused - try again later; nothing is wrong with the sheet."),
+]
+
+
+def _fix_hint(msg):
+	m = str(msg or "").lower()
+	for keys, hint in FIX_HINTS:
+		if any(k in m for k in keys):
+			return hint
+	return ""
+
+
+def _precheck_lines(lines):
+	"""Checks done before anything is created. Errors stop the invoice; returns warnings."""
+	import re
+
+	warn = []
+	today = datetime.date.today()
+	for line in lines:
+		r = line["row"]
+		d = line.get("date")
+		if not d:
+			frappe.throw(_("Row {0}: Invoice Date is blank").format(r))
+		dt = _as_date(d)
+		if dt > today:
+			frappe.throw(_("Row {0}: Invoice Date {1} is in the future").format(r, dt.strftime("%d-%m-%Y")))
+		first_prev = (today.replace(day=1) - datetime.timedelta(days=1)).replace(day=1)
+		if dt < first_prev:
+			w = _("invoice date {0} is before last month - FBR may refuse it, check with your adviser").format(dt.strftime("%d-%m-%Y"))
+			if w not in warn:
+				warn.append(w)
+		if flt(line.get("qty")) <= 0:
+			frappe.throw(_("Row {0}: Qty must be more than zero (credit notes are not uploaded here)").format(r))
+		for k, label in (("value", "Value Excl. ST"), ("retail", "Retail Price"), ("disc_rs", "Discount")):
+			if line.get(k) not in (None, "") and flt(line.get(k)) < 0:
+				frappe.throw(_("Row {0}: {1} cannot be negative").format(r, label))
+		rate = _pct(line.get("rate"))
+		if rate is not None and not (0 <= rate <= 100):
+			frappe.throw(_("Row {0}: Rate (%) {1} is not a percentage").format(r, line.get("rate")))
+		hs = str(line.get("hs") or "").strip()
+		if hs and not re.fullmatch(r"\d{4}\.\d{4}", hs):
+			frappe.throw(_("Row {0}: HS Code {1} - format is 0000.0000").format(r, hs))
+		reg = str(line.get("reg") or "").strip().title()
+		if reg and reg not in ("Registered", "Unregistered"):
+			frappe.throw(_("Row {0}: Registration must be Registered or Unregistered").format(r))
+		ntn = _clean_ntn(line.get("ntn"))
+		if ntn and not (len(ntn) == 7 or (len(ntn) == 13 and ntn.isdigit())):
+			frappe.throw(_("Row {0}: NTN must be 7 characters or CNIC 13 digits: {1}").format(r, line.get("ntn")))
+		# line-level checks against the item already in ERPNext
+		name = str(line.get("item_name") or "").strip()
+		item = frappe.db.get_value("Item", {"item_name": name, "disabled": 0}, ["name", "hs_code", "sale_type"], as_dict=True) if name else None
+		if item:
+			if not item.hs_code:
+				frappe.throw(_("Row {0}: item {1} has no HS Code in ERPNext - add it on the Item first").format(r, name))
+			sale_type = item.sale_type
+		else:
+			sale_type = line.get("sale_type")
+		value, retail = flt(line.get("value")), flt(line.get("retail"))
+		if sale_type == "3rd Schedule Goods" and value and retail and value > retail + 1:
+			frappe.throw(_("Row {0}: Third Schedule - Value Excl. ST {1} is more than the Retail Price {2}").format(r, value, retail))
+		if sale_type == "Exempt goods" and rate not in (None, 0):
+			frappe.throw(_("Row {0}: exempt goods - Rate (%) must be 0").format(r))
+		if sale_type in ("3rd Schedule Goods", "Goods at standard rate (default)") and rate is not None and rate > 18:
+			frappe.throw(_("Row {0}: Rate (%) {1} is above 18% for {2}").format(r, rate, sale_type))
+	return warn
+
+
+def _check_destination(first, customer):
+	dest = str(first.get("province") or "").strip()
+	if not dest and not frappe.db.get_value("Customer", customer, "province"):
+		frappe.throw(_("Row {0}: Destination Province is blank and customer {1} has no province in ERPNext").format(first["row"], customer))
 
 
 def _clean(e):
@@ -783,9 +901,27 @@ def build_template(lists, sample=None):
 		if list_name in letters and letters[list_name][1]:
 			lc, n = letters[list_name]
 			dv = DataValidation(type="list", formula1=f"Lists!${lc}$2:${lc}${n + 1}", allow_blank=True)
-			dv.showErrorMessage = False  # new customers / items may be typed
+			# customers / items may be new (typed); registration, province and sale type must be from the list
+			dv.showErrorMessage = key in ("reg", "province", "sale_type")
+			dv.errorTitle = "Pick from the list"
+			dv.error = "Choose a value from the drop-down list."
 			ws.add_data_validation(dv)
 			dv.add(f"{col_of[key]}3:{col_of[key]}{last}")
+
+	def _rule(key, formula, title, msg):
+		col = col_of[key]
+		v = DataValidation(type="custom", formula1=formula.replace("X", col), allow_blank=True)
+		v.errorTitle, v.error, v.showErrorMessage = title, msg, True
+		ws.add_data_validation(v)
+		v.add(f"{col}3:{col}{last}")
+
+	_rule("ntn", 'OR(X3="",LEN(X3)=7,AND(LEN(X3)=9,MID(X3,8,1)="-"),AND(LEN(SUBSTITUTE(X3,"-",""))=13,ISNUMBER(--SUBSTITUTE(X3,"-",""))))',
+		"NTN / CNIC", "NTN: 7 characters (check digit allowed, e.g. 2217519-9). CNIC: 13 digits (dashes allowed).")
+	_rule("date", "OR(X3=\"\",AND(ISNUMBER(X3),X3<=TODAY()))", "Invoice Date", "Enter a real date (dd-mm-yyyy), not in the future.")
+	_rule("qty", 'OR(X3="",AND(ISNUMBER(X3),X3>0))', "Qty", "Quantity must be a number more than zero.")
+	for k in ("value", "retail"):
+		_rule(k, 'OR(X3="",AND(ISNUMBER(X3),X3>=0))', "Amount", "Enter an amount (number, not negative), without commas typed as text.")
+	_rule("rate", 'OR(X3="",AND(ISNUMBER(X3),X3>=0,X3<=100))', "Rate (%)", "Sales tax rate as a number, e.g. 18, 10 or 0.")
 
 	# HS code format check: 0000.0000
 	hs_col = col_of["hs"]
