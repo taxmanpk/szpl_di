@@ -210,3 +210,45 @@ def pos_service_fee(doc, method=None):
 		"included_in_print_rate": 0,
 		"di_tax_type": "",
 	})
+
+
+def fill_pos_item_tax(doc, method=None):
+	"""before_validate (POS sales only): ERPNext's Point of Sale screen leaves the
+	item tax template blank and sends item_tax_rate with every account at 0%, so the
+	18% sales tax row came out as 0 (seen 18 Dec 2026 on the first counter drafts).
+	Set each line's item tax template from the Item (matching the invoice's tax
+	category, or the row without a category) and rebuild item_tax_rate from it,
+	exactly as a desk Sales Invoice does."""
+	import json
+
+	if not cint(doc.get("is_pos")):
+		return
+	company = doc.get("company")
+	cat = doc.get("tax_category") or ""
+	cache = {}
+	for line in doc.get("items") or []:
+		if not line.get("item_code"):
+			continue
+		tpl = line.get("item_tax_template")
+		if not tpl:
+			rows = frappe.get_all(
+				"Item Tax",
+				filters={"parent": line.item_code, "parenttype": "Item"},
+				fields=["item_tax_template", "tax_category"],
+				order_by="idx asc",
+			)
+			exact = [r for r in rows if (r.tax_category or "") == cat and cat]
+			blank = [r for r in rows if not r.tax_category]
+			pick = (exact or blank or [None])[0]
+			tpl = pick.item_tax_template if pick else None
+			if not tpl:
+				continue
+			line.item_tax_template = tpl
+		if tpl not in cache:
+			t = frappe.get_cached_doc("Item Tax Template", tpl)
+			if t.get("company") and company and t.company != company:
+				cache[tpl] = None
+			else:
+				cache[tpl] = json.dumps({r.tax_type: flt(r.tax_rate) for r in t.taxes})
+		if cache[tpl]:
+			line.item_tax_rate = cache[tpl]

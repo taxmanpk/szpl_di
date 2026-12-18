@@ -26,6 +26,7 @@ before_job = ["szpl_di.fbr_lines.apply_patch"]
 doc_events = {
 	"Sales Invoice": {
 		"before_validate": [
+			"szpl_di.pos_lines.fill_pos_item_tax",
 			"szpl_di.fbr_lines.third_schedule_sales_tax",
 			"szpl_di.pos_lines.pos_service_fee",
 		],
