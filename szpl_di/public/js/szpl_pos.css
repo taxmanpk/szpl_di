@@ -1,0 +1,25 @@
+/* SZPL – Point of Sale item list: Name | Price | QTY Available (UOM column hidden) */
+.point-of-sale-app .list-column > .column-uom,
+.point-of-sale-app .item-detail > .item-uom {
+	display: none !important;
+}
+.point-of-sale-app .list-column > .column-name,
+.point-of-sale-app .item-detail > .item-name {
+	width: 60% !important;
+}
+.point-of-sale-app .list-column > .column-price,
+.point-of-sale-app .item-detail > .item-price {
+	width: 20% !important;
+}
+.point-of-sale-app .list-column > .column-qty-available,
+.point-of-sale-app .item-detail > .item-qty-available {
+	width: 20% !important;
+}
+/* header text "Quantity Available" -> "QTY Available" */
+.point-of-sale-app .list-column > .column-qty-available {
+	font-size: 0 !important;
+}
+.point-of-sale-app .list-column > .column-qty-available::after {
+	content: "QTY Available";
+	font-size: var(--text-base, 14px);
+}

@@ -18,12 +18,21 @@
 	.point-of-sale-app .hide-item-image > .item-wrapper .item-detail > .item-qty-available { width: 18% !important; }
 
 	.point-of-sale-app .szpl-cart-grid { display: grid !important; width: 100%;
-		grid-template-columns: minmax(0, 2.4fr) 0.6fr 1.1fr 1fr 1fr 1.2fr; gap: 6px; align-items: center; }
+		grid-template-columns: minmax(0, 2.2fr) 0.9fr 1fr 1.5fr 1fr 1.1fr; gap: 6px; align-items: center; }
 	.point-of-sale-app .cart-header.szpl-cart-grid { font-size: var(--text-sm); font-weight: 600; color: var(--text-muted); }
 	.point-of-sale-app .cart-item-wrapper.szpl-cart-grid { font-size: var(--text-sm); }
 	.point-of-sale-app .szpl-cart-grid > .szpl-num { text-align: right; white-space: nowrap; }
 	.point-of-sale-app .szpl-cart-grid .szpl-item-name { font-weight: 700; white-space: normal; line-height: 1.2; }
 	.point-of-sale-app .szpl-cart-grid .szpl-total { font-weight: 700; }
+	.point-of-sale-app .szpl-qty { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+	.point-of-sale-app .szpl-qty-btn { width: 24px; height: 24px; line-height: 20px; padding: 0; border-radius: 6px;
+		border: 1px solid var(--border-color); background: var(--control-bg); font-weight: 700; cursor: pointer; }
+	.point-of-sale-app .szpl-qty-btn:hover { background: var(--gray-200); }
+	.point-of-sale-app .szpl-disc-box { display: flex; justify-content: flex-end; gap: 3px; }
+	.point-of-sale-app .szpl-disc-mode { height: 26px; padding: 0 2px; border: 1px solid var(--border-color); border-radius: 6px;
+		background: var(--control-bg); font-size: var(--text-sm); cursor: pointer; }
+	.point-of-sale-app .szpl-disc { width: 100%; max-width: 90px; height: 26px; text-align: right; padding: 0 6px;
+		border: 1px solid var(--border-color); border-radius: 6px; background: var(--control-bg); font-size: var(--text-sm); }
 	`;
 
 	function add_style() {
@@ -90,19 +99,72 @@
 			const list_value = list_rate * qty;
 			const net = flt(item_data.net_amount || item_data.amount);
 			const discount = Math.max(list_value - net, 0);
+			const item_disc = Math.max((list_rate - flt(item_data.rate)) * qty, 0); // line discount (excl. bill discount)
+			this.__szpl_mode = this.__szpl_mode || {};
+			const mode = "Rs"; // cart shows the line discount in rupees only (no Rs / % selector)
+			const pct = list_rate ? flt((100 * (list_rate - flt(item_data.rate))) / list_rate, 2) : 0;
+			const disc_shown = mode === "%" ? (pct ? pct : "") : (item_disc ? Math.round(item_disc) : "");
 			const rate = sales_tax_rate(doc, item_data);
 			const third = (item_data.di_sale_type || "") === "3rd Schedule Goods";
 			const tax = flt(((third ? list_value : net) * rate) / 100, 2);
 			const fmt = (v) => format_currency(v, currency, 0);
 
+			const me = this;
 			$item_to_update.addClass("szpl-cart-grid").html(
 				`<div class="szpl-item-name">${frappe.utils.escape_html(item_data.item_name)}</div>
-				<div class="szpl-num">${qty}</div>
+				<div class="szpl-num szpl-qty">
+					<button type="button" class="szpl-qty-btn" data-d="-1" title="${__("Less")}">&minus;</button>
+					<span>${qty}</span>
+					<button type="button" class="szpl-qty-btn" data-d="1" title="${__("More")}">+</button>
+				</div>
 				<div class="szpl-num">${fmt(list_rate)}</div>
-				<div class="szpl-num">${discount ? fmt(discount) : "-"}</div>
+				<div class="szpl-num szpl-disc-box" title="${discount > item_disc + 0.5 ? __("Incl. bill discount") + ": " + fmt(discount) : ""}">
+					<input type="number" class="szpl-disc" min="0" step="${mode === "%" ? "0.01" : "1"}" inputmode="decimal"
+						value="${disc_shown}" placeholder="0">
+				</div>
 				<div class="szpl-num" title="${rate}%">${fmt(tax)}</div>
 				<div class="szpl-num szpl-total">${fmt(net + tax)}</div>`
 			);
+			// own controls: stop the click from opening ERPNext's item panel
+			$item_to_update.find(".szpl-qty-btn, .szpl-disc, .szpl-disc-mode").on("click mousedown", (e) => e.stopPropagation());
+			$item_to_update.find(".szpl-qty-btn").on("click", function () {
+				const q = Math.max(flt(item_data.qty) + cint($(this).attr("data-d")), 1);
+				me.__szpl_set(item_data, "qty", q);
+			});
+			$item_to_update.find(".szpl-disc").on("change", function () {
+				const v = Math.max(flt($(this).val()), 0);
+				if (mode === "%") {
+					if (v >= 100) {
+						frappe.show_alert({ message: __("Discount must be less than 100%"), indicator: "red" });
+						$(this).val(disc_shown);
+						return;
+					}
+					me.__szpl_set(item_data, "discount_percentage", v);
+					return;
+				}
+				const per_unit = qty ? flt(v / qty, 2) : 0;
+				if (per_unit >= list_rate) {
+					frappe.show_alert({ message: __("Discount cannot be more than the price"), indicator: "red" });
+					$(this).val(disc_shown);
+					return;
+				}
+				me.__szpl_set(item_data, "discount_amount", per_unit);
+			}).on("keydown", function (e) {
+				e.stopPropagation();
+				if (e.key === "Enter") $(this).trigger("change").blur();
+			});
+		};
+
+		Cart.prototype.__szpl_set = function (item_data, field, value) {
+			const frm = this.events.get_frm();
+			const row = (frm.doc.items || []).find((i) => i.name === item_data.name);
+			if (!row) return;
+			const done = () => {
+				this.update_item_html(row);
+				this.update_totals_section(frm);
+			};
+			const p = frappe.model.set_value(row.doctype, row.name, field, value);
+			(p && p.then ? p : Promise.resolve()).then(() => setTimeout(done, 150));
 		};
 
 		Cart.prototype.__szpl_patched = true;
