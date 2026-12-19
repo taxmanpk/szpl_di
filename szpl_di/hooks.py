@@ -3,6 +3,9 @@ app_title = "SZPL DI"
 
 # Home-page (desktop) tile for the counter POS. Opens the "POS Dashboard" workspace
 # (created on the site 18 Dec 2026: Point of Sale, POS sales, opening/closing entries, ...).
+# Point of Sale item list: Name | Price | QTY Available
+app_include_css = ["/assets/szpl_di/js/szpl_pos.css"]
+
 add_to_apps_screen = [
 	{
 		"name": "szpl_di",
@@ -39,6 +42,8 @@ doc_events = {
 }
 
 # "Upload DI Invoices (Excel)" button on the Sales Invoice list
+page_js = {"point-of-sale": "public/js/szpl_pos.js"}
+
 doctype_list_js = {"Sales Invoice": "public/js/sales_invoice_list.js"}
 
 # custom field "Destination Province (FBR)" on Sales Invoice
