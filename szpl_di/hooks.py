@@ -12,7 +12,13 @@ add_to_apps_screen = [
 		"logo": "/assets/szpl_di/js/pos-logo.svg",
 		"title": "POS",
 		"route": "/desk/pos-dashboard",
-	}
+	},
+	{
+		"name": "szpl_master_data",
+		"logo": "/assets/szpl_di/js/master-data-logo.svg",
+		"title": "Master Data",
+		"route": "/desk/master-data",
+	},
 ]
 app_publisher = "ARCO"
 app_description = "SZPL add-on for kodlyft DI: ERPNext 16 tax details, 3rd Schedule retail price, HS UoM"
