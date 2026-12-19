@@ -23,3 +23,19 @@
 	content: "QTY Available";
 	font-size: var(--text-base, 14px);
 }
+
+/* SZPL – wider item cart: item list 3/10, cart 7/10 (ERPNext default 6/4).
+   Item details and payment panels replace the item list, so they get 3/10 too. */
+@media (min-width: 992px) {
+	.point-of-sale-app > .items-selector,
+	.point-of-sale-app > .item-details-container,
+	.point-of-sale-app > .payment-container {
+		grid-column: span 3 / span 3 !important;
+	}
+	.point-of-sale-app > .customer-cart-container {
+		grid-column: span 7 / span 7 !important;
+	}
+	/* narrower item list: keep the name readable */
+	.point-of-sale-app .hide-item-image > .list-column,
+	.point-of-sale-app .hide-item-image > .item-wrapper .item-detail { gap: 0.75rem !important; }
+}
