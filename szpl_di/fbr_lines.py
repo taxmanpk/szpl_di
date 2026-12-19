@@ -282,6 +282,7 @@ def third_schedule_sales_tax(doc, method=None):
 
 	import json
 
+	line_tax = _line_taxes(doc)  # sales tax ERPNext has already put on each line
 	extra = 0.0
 	for line in doc.get("items") or []:
 		if not line.get("item_code"):
@@ -299,7 +300,13 @@ def third_schedule_sales_tax(doc, method=None):
 				pass
 		unit_list = flt(line.get("price_list_rate") or line.get("rate"))
 		list_value = unit_list * flt(line.qty)
-		extra += (list_value - flt(line.net_amount)) * rate / 100.0
+		target = list_value * rate / 100.0
+		got = (line_tax.get(line.name) or line_tax.get(line.get("idx")) or {}).get("Sales Tax")
+		if got is not None:
+			# works whatever the discount is applied on (net or grand total)
+			extra += target - abs(flt(got.get("amount")))
+		else:
+			extra += (list_value - flt(line.net_amount)) * rate / 100.0
 
 	extra = flt(extra, 2)
 	if not extra:
