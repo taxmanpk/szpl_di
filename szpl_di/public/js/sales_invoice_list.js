@@ -5,6 +5,7 @@
 	s.onload = function (listview) {
 		if (prev_onload) prev_onload(listview);
 		if (!frappe.model.can_create("Sales Invoice")) return;
+		listview.page.add_inner_button(__("New Digital Invoice (single)"), () => frappe.set_route("di-invoice"), __("DI Excel"));
 		listview.page.add_inner_button(__("Upload DI Invoices (Excel)"), () => szpl_upload_di(listview), __("DI Excel"));
 		listview.page.add_inner_button(
 			__("Download DI Upload Template"),
