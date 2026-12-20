@@ -106,6 +106,7 @@ class SZPLDIForm {
 		if (d.can_post) this.page.set_primary_action(__("Post to FBR"), () => this.confirm_post());
 		this.$w.find(".szdi-isret").prop("checked", false);
 		this.is_return = false;
+		this._against = null;
 		this.$w.find(".f-against").hide();
 		this.$w.find(".f-customer").show();
 		for (const k of ["customer", "reg", "dest", "against", "remarks"]) this.c[k].set_value("");
@@ -122,6 +123,7 @@ class SZPLDIForm {
 
 	set_return(on) {
 		this.is_return = on;
+		this._against = null;
 		this.$w.find(".f-against").toggle(on);
 		this.$w.find(".f-customer").toggle(!on);
 		this.$w.find(".szdi-add").toggle(!on);
@@ -209,7 +211,10 @@ class SZPLDIForm {
 	}
 
 	async on_against() {
+		if (!this.is_return) return;
 		const inv = this.c.against.get_value();
+		if (inv === this._against) return;
+		this._against = inv;
 		this.lines = [];
 		this.$w.find("tbody").empty();
 		if (!inv) return this.show_totals(null);
