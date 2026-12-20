@@ -125,6 +125,19 @@ def validate_before_submit(doc, method=None):
 	if doc.docstatus != 1 or doc.get("_action") != "submit":
 		return
 
+	if not doc.get("is_pos") and not set(("DI Poster", "System Manager")) & set(frappe.get_roles()):
+		try:
+			from di.integrations.di_api import _get_settings
+
+			settings = _get_settings(doc.company)
+		except Exception:
+			settings = None
+		if settings and settings.auto_post_on_submit:
+			frappe.throw(
+				_("Submitting this invoice reports it to FBR. Only users with the DI Poster role may do this - save it as a draft and ask them to post it."),
+				title=_("Not permitted to post to FBR"),
+			)
+
 	if doc.get("di_integration_id"):
 		frappe.throw(_("This invoice already has FBR invoice number {0}; it cannot be reported again.").format(doc.di_integration_id))
 

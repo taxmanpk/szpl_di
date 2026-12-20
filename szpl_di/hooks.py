@@ -1,29 +1,19 @@
 app_name = "szpl_di"
 app_title = "SZPL DI"
 
-# Home-page (desktop) tile for the counter POS. Opens the "POS Dashboard" workspace
-# (created on the site 18 Dec 2026: Point of Sale, POS sales, opening/closing entries, ...).
 # Point of Sale item list: Name | Price | QTY Available
 app_include_css = ["/assets/szpl_di/js/szpl_pos.css"]
 
+# Home-page (desktop) tile. Frappe 16 shows ONE tile per app (the first entry), so
+# this app has a single generic "Business Desk" tile that opens a hub page with
+# POS, Digital Invoicing, Master Data, Master Reports and HR & Payroll. The pages
+# and reports are created on every site by szpl_di/desk_setup.py.
 add_to_apps_screen = [
 	{
 		"name": "szpl_di",
-		"logo": "/assets/szpl_di/js/pos-logo.svg",
-		"title": "POS",
-		"route": "/desk/pos-dashboard",
-	},
-	{
-		"name": "szpl_master_data",
-		"logo": "/assets/szpl_di/js/master-data-logo.svg",
-		"title": "Master Data",
-		"route": "/desk/master-data",
-	},
-	{
-		"name": "szpl_master_reports",
-		"logo": "/assets/szpl_di/js/master-reports-logo.svg",
-		"title": "Master Reports",
-		"route": "/desk/master-reports",
+		"logo": "/assets/szpl_di/js/business-desk-logo.svg",
+		"title": "Business Desk",
+		"route": "/desk/business-desk",
 	},
 ]
 app_publisher = "ARCO"
@@ -59,4 +49,5 @@ page_js = {"point-of-sale": "public/js/szpl_pos.js"}
 doctype_list_js = {"Sales Invoice": "public/js/sales_invoice_list.js"}
 
 # custom field "Destination Province (FBR)" on Sales Invoice
-after_migrate = ["szpl_di.setup.after_migrate"]
+after_migrate = ["szpl_di.setup.after_migrate", "szpl_di.desk_setup.run"]
+after_install = ["szpl_di.desk_setup.run"]
