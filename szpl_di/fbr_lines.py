@@ -304,7 +304,9 @@ def third_schedule_sales_tax(doc, method=None):
 		got = (line_tax.get(line.name) or line_tax.get(line.get("idx")) or {}).get("Sales Tax")
 		if got is not None:
 			# works whatever the discount is applied on (net or grand total)
-			extra += target - abs(flt(got.get("amount")))
+			# signed: a sales return has negative qty, list value and tax
+			g = abs(flt(got.get("amount")))
+			extra += target - (g if target >= 0 else -g)
 		else:
 			extra += (list_value - flt(line.net_amount)) * rate / 100.0
 

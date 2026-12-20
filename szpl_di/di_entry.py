@@ -15,7 +15,9 @@ from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
 from szpl_di.duplicate_guard import ref_conflict
-from szpl_di.invoice_upload import _build_invoice, _clean, _company, _fbr_check, _fix_hint
+from szpl_di.invoice_upload import (
+	_build_invoice, _clean, _company, _fbr_check, _fix_hint, _st_account, _template_st_rate,
+)
 
 POSTER_ROLES = ("DI Poster", "System Manager")
 FIRST_REF = "101"
@@ -151,8 +153,12 @@ def _build(data):
 		disc = flt(ln.discount)
 		if disc < 0 or disc >= price * flt(ln.qty):
 			frappe.throw(_("Line {0}: discount must be less than the line amount").format(i))
+		# sales tax rate from the item's own tax template: ERPNext picks no item
+		# template when the template's tax category differs from the buyer's
+		own = frappe.db.get_value("Item Tax", {"parent": ln.item_code, "parenttype": "Item"}, "item_tax_template")
+		st_rate = _template_st_rate(own, _st_account(company)) if own else None
 		lines.append({
-			"row": i, "qty": flt(ln.qty), "price": price, "disc_rs": disc,
+			"row": i, "qty": flt(ln.qty), "price": price, "disc_rs": disc, "rate": st_rate,
 			"date": data.date, "province": data.destination or "", "remarks": data.remarks or "",
 		})
 		codes.append(ln.item_code)
