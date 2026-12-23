@@ -5,15 +5,16 @@
 }
 .point-of-sale-app .list-column > .column-name,
 .point-of-sale-app .item-detail > .item-name {
-	width: 60% !important;
+	width: 55% !important;
 }
 .point-of-sale-app .list-column > .column-price,
 .point-of-sale-app .item-detail > .item-price {
-	width: 20% !important;
+	width: 27% !important;
+	white-space: nowrap !important;
 }
 .point-of-sale-app .list-column > .column-qty-available,
 .point-of-sale-app .item-detail > .item-qty-available {
-	width: 20% !important;
+	width: 18% !important;
 }
 /* header text "Quantity Available" -> "QTY Available" */
 .point-of-sale-app .list-column > .column-qty-available {
@@ -38,4 +39,15 @@
 	/* narrower item list: keep the name readable */
 	.point-of-sale-app .hide-item-image > .list-column,
 	.point-of-sale-app .hide-item-image > .item-wrapper .item-detail { gap: 0.75rem !important; }
+	/* narrow item list: search box on its own full-width line, item-group filter below */
+	.point-of-sale-app > .items-selector .filter-section {
+		display: grid !important;
+		grid-template-columns: 1fr !important;
+		row-gap: 0.5rem !important;
+	}
+	.point-of-sale-app > .items-selector .filter-section > * {
+		grid-column: 1 / -1 !important;
+		width: 100% !important;
+		margin: 0 !important;
+	}
 }
