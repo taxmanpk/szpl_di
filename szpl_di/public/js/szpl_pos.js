@@ -47,6 +47,9 @@
 	.point-of-sale-app .customer-cart-container .cart-item-wrapper { padding-top: 4px !important; padding-bottom: 4px !important; }
 	.point-of-sale-app .szpl-subtotal { font-size: var(--text-sm); font-weight: 700; border-top: 2px solid var(--border-color);
 		padding: 8px 0 4px; margin-top: 4px; }
+	.point-of-sale-app .szpl-fbr-banner { font-weight: 700; border-radius: 6px; padding: 8px 12px; margin-bottom: 8px; }
+	.point-of-sale-app .szpl-fbr-banner.ok { background: var(--green-50, #ebf9f0); color: var(--green-700, #1b7f3b); }
+	.point-of-sale-app .szpl-fbr-banner.bad { background: var(--orange-50, #fff4e5); color: var(--orange-700, #b25e00); }
 	.point-of-sale-app .szpl-actions { display: flex; gap: 8px; margin: 6px 0 8px; }
 	.point-of-sale-app .szpl-actions .btn { flex: 1; font-weight: 600; }
 	.point-of-sale-app .szpl-actions .szpl-wa { color: #128C7E; border-color: #25D366; }
@@ -314,7 +317,9 @@
 			const other = (doc.taxes || [])
 				.filter((t) => (t.di_tax_type || "") !== "Sales Tax" && (t.description || "") !== THIRD_ADJ_DESC)
 				.reduce((a, t) => a + flt(t.tax_amount_after_discount_amount || t.tax_amount), 0);
-			const total = Math.round(net + sales_tax + other + (doc.is_return ? 0 : pos_fee || 0)); // no POS fee on a return
+			// the Re 1 POS fee row is already in "other" once the server has saved the invoice
+			const fee_in_taxes = (doc.taxes || []).some((t) => (t.description || "").startsWith("POS Service Fee"));
+			const total = Math.round(net + sales_tax + other + (doc.is_return || fee_in_taxes ? 0 : pos_fee || 0)); // no POS fee on a return
 			this.__szpl_return_banner(doc);
 			const fmt = (v) => format_currency(v, doc.currency, 0);
 			const rate_txt = rates.size === 1 ? [...rates][0] + "%" : "";
@@ -454,6 +459,39 @@
 					this.$summary_container.on("click", ".szpl-wa-btn", () => this.doc && whatsapp_invoice(this.doc.name));
 					this.__szpl_wa_bound = true;
 				}
+			};
+			// after "Complete Order": confirm the FBR result to the cashier
+			const orig_summary_load = Summary.prototype.load_summary_of;
+			Summary.prototype.load_summary_of = function (doc, after_submission) {
+				orig_summary_load.apply(this, arguments);
+				if (!after_submission || !doc || doc.doctype !== "Sales Invoice" || doc.docstatus !== 1) return;
+				frappe.db.get_value("Sales Invoice", doc.name, ["di_integration_id", "pos_profile", "is_return"]).then((r) => {
+					const v = (r && r.message) || {};
+					const $s = this.$summary_wrapper || this.$component;
+					$s.find(".szpl-fbr-banner").remove();
+					if (v.di_integration_id) {
+						const what = v.is_return ? __("Sales return (credit note)") : __("Invoice");
+						frappe.show_alert({ message: __("{0} {1} successfully submitted to FBR", [what, doc.name]), indicator: "green" }, 8);
+						frappe.msgprint({
+							title: __("Submitted to FBR"),
+							indicator: "green",
+							message: __("{0} <b>{1}</b> was successfully submitted to FBR.<br>FBR POS Invoice No: <b>{2}</b>",
+								[what, frappe.utils.escape_html(doc.name), frappe.utils.escape_html(v.di_integration_id)]),
+						});
+						$s.prepend(`<div class="szpl-fbr-banner ok">${__("FBR POS Invoice No")}: ${frappe.utils.escape_html(v.di_integration_id)}</div>`);
+					} else if (v.pos_profile) {
+						frappe.db.get_value("POS Profile", v.pos_profile, "enable_fbr_integration").then((p) => {
+							if (!(p && p.message && cint(p.message.enable_fbr_integration))) return;
+							frappe.msgprint({
+								title: __("FBR number not received"),
+								indicator: "orange",
+								message: __("Invoice {0} was saved, but no FBR POS invoice number came back. Do not give the receipt yet - check Business Desk > DI Log or contact your adviser.",
+									[frappe.utils.escape_html(doc.name)]),
+							});
+							$s.prepend(`<div class="szpl-fbr-banner bad">${__("Not confirmed by FBR")}</div>`);
+						});
+					}
+				});
 			};
 			Summary.prototype.__szpl_wa = true;
 		}
