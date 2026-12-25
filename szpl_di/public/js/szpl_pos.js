@@ -374,6 +374,85 @@
 		return true;
 	}
 
+	// ---- Print / WhatsApp an invoice -------------------------------------------------
+	function print_invoice(name) {
+		frappe.xcall("szpl_di.pos_share.invoice_share", { name }).then((r) =>
+			frappe.utils.print("Sales Invoice", r.name, r.print_format, null, frappe.boot.lang)
+		);
+	}
+
+	function whatsapp_invoice(name) {
+		frappe.xcall("szpl_di.pos_share.invoice_share", { name }).then((r) => {
+			const d = new frappe.ui.Dialog({
+				title: __("WhatsApp invoice {0}", [r.name]),
+				fields: [
+					{ fieldname: "mobile", fieldtype: "Data", label: __("Customer WhatsApp number"), reqd: 1,
+						default: r.mobile, description: __("e.g. 03001234567 or 923001234567") },
+					{ fieldname: "message", fieldtype: "Small Text", label: __("Message"), default: r.message },
+				],
+				primary_action_label: __("Open WhatsApp"),
+				primary_action(v) {
+					let n = String(v.mobile || "").replace(/\D/g, "");
+					if (n.startsWith("0") && n.length === 11) n = "92" + n.slice(1);
+					if (n.length < 11) {
+						frappe.msgprint(__("Enter a valid mobile number"));
+						return;
+					}
+					window.open(`https://wa.me/${n}?text=${encodeURIComponent(v.message || r.message)}`, "_blank");
+					d.hide();
+				},
+			});
+			d.show();
+		});
+	}
+
+	async function current_or_last_invoice() {
+		const shown = window.cur_pos && cur_pos.order_summary && cur_pos.order_summary.doc;
+		if (shown && shown.docstatus === 1 && shown.doctype === "Sales Invoice") return shown.name;
+		const frm = window.cur_pos && cur_pos.frm;
+		if (frm && frm.doc && frm.doc.docstatus === 1) return frm.doc.name;
+		const last = await frappe.xcall("szpl_di.pos_share.last_invoice");
+		if (!last) frappe.msgprint(__("No completed invoice yet"));
+		return last;
+	}
+
+	function add_share_buttons() {
+		if (!window.cur_pos || !cur_pos.page) return false;
+		if (cur_pos.__szpl_share_btns) return true;
+		cur_pos.page.add_inner_button(__("Print Invoice"), async () => {
+			const n = await current_or_last_invoice();
+			n && print_invoice(n);
+		});
+		cur_pos.page.add_inner_button(__("WhatsApp Invoice"), async () => {
+			const n = await current_or_last_invoice();
+			n && whatsapp_invoice(n);
+		});
+		// WhatsApp button next to "Print Receipt" on the receipt shown after a sale / in Recent Orders
+		const Summary = erpnext.PointOfSale.PastOrderSummary;
+		if (Summary && !Summary.prototype.__szpl_wa) {
+			const orig = Summary.prototype.add_summary_btns;
+			Summary.prototype.add_summary_btns = function (map) {
+				orig.apply(this, arguments);
+				if (this.$summary_btns.find(".print-btn").length && this.doc && this.doc.docstatus === 1) {
+					this.$summary_btns.append(`<div class="summary-btn btn btn-default szpl-wa-btn">${__("WhatsApp")}</div>`);
+				}
+				if (!this.__szpl_wa_bound) {
+					this.$summary_container.on("click", ".szpl-wa-btn", () => this.doc && whatsapp_invoice(this.doc.name));
+					this.__szpl_wa_bound = true;
+				}
+			};
+			Summary.prototype.__szpl_wa = true;
+		}
+		cur_pos.__szpl_share_btns = true;
+		return true;
+	}
+	if (!add_share_buttons()) {
+		let m = 0;
+		const t3 = setInterval(() => {
+			if (add_share_buttons() || ++m > 120) clearInterval(t3);
+		}, 500);
+	}
+
 	// "Sales Return" button in the till toolbar: opens Recent Orders, where the cashier picks the
 	// original receipt and clicks Return.
 	function add_return_button() {
