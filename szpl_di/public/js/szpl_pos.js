@@ -1,6 +1,7 @@
 // SZPL: simpler Point of Sale screen (loaded on the point-of-sale page via hooks.page_js).
 // Item list: Name | Price | Qty Available (UOM column hidden).
-// Cart lines: Item | Qty | Rate | Discount | Sales Tax | Total | x (remove the line).
+// Cart lines: No. | Item | Qty | Rate | Amount | Discount | Tax % | Sales Tax | Total | x; subtotal row below.
+// Sales return: toolbar button "Sales Return" -> Recent Orders -> receipt -> Return (red banner, negative qty).
 //   Rate      = price-list rate (excl. sales tax)
 //   Discount  = price-list rate x qty - net amount (item + bill discount)
 //   Sales Tax = Third Schedule: rate x price-list value (before discount); others: rate x net amount
@@ -18,7 +19,7 @@
 	.point-of-sale-app .hide-item-image > .item-wrapper .item-detail > .item-qty-available { width: 18% !important; }
 
 	.point-of-sale-app .szpl-cart-grid { display: grid !important; width: 100%;
-		grid-template-columns: minmax(0, 2.2fr) 0.9fr 1fr 1.5fr 1fr 1.1fr 28px; gap: 6px; align-items: center; }
+		grid-template-columns: 26px minmax(0, 2fr) 0.85fr 0.9fr 1fr 1fr 0.55fr 0.9fr 1fr 24px; gap: 6px; align-items: center; }
 	.point-of-sale-app .cart-header.szpl-cart-grid { font-size: var(--text-sm); font-weight: 600; color: var(--text-muted); }
 	.point-of-sale-app .cart-item-wrapper.szpl-cart-grid { font-size: var(--text-sm); }
 	.point-of-sale-app .szpl-cart-grid > .szpl-num { text-align: right; white-space: nowrap; }
@@ -28,6 +29,27 @@
 	.point-of-sale-app .szpl-qty-btn { width: 24px; height: 24px; line-height: 20px; padding: 0; border-radius: 6px;
 		border: 1px solid var(--border-color); background: var(--control-bg); font-weight: 700; cursor: pointer; }
 	.point-of-sale-app .szpl-qty-btn:hover { background: var(--gray-200); }
+	.point-of-sale-app .szpl-del { width: 22px; height: 22px; padding: 0; border: none; background: none; color: var(--red-500, #e03636);
+		font-size: 18px; line-height: 18px; cursor: pointer; border-radius: 6px; }
+	.point-of-sale-app .szpl-del:hover { background: var(--red-50, #fff0f0); }
+	/* compact cart: more rows, totals shown as a subtotal row under the lines */
+	.point-of-sale-app .customer-cart-container .cart-label,
+	.point-of-sale-app .customer-cart-container .add-discount-wrapper,
+	.point-of-sale-app .customer-cart-container .item-qty-total-container,
+	.point-of-sale-app .customer-cart-container .net-total-container,
+	.point-of-sale-app .customer-cart-container .taxes-container,
+	.point-of-sale-app .customer-cart-container .grand-total-container { display: none !important; }
+	.point-of-sale-app .customer-cart-container .customer-section { padding-top: 6px !important; padding-bottom: 6px !important; min-height: 0 !important; }
+	.point-of-sale-app .customer-cart-container .customer-section .customer-image { width: 32px !important; height: 32px !important; }
+	.point-of-sale-app .customer-cart-container .cart-container { padding-top: 8px !important; }
+	.point-of-sale-app .customer-cart-container .cart-header { margin-bottom: 4px !important; }
+	.point-of-sale-app .customer-cart-container .cart-items-section { flex: 1 1 auto !important; max-height: none !important; }
+	.point-of-sale-app .customer-cart-container .cart-item-wrapper { padding-top: 4px !important; padding-bottom: 4px !important; }
+	.point-of-sale-app .szpl-subtotal { font-size: var(--text-sm); font-weight: 700; border-top: 2px solid var(--border-color);
+		padding: 8px 0 4px; margin-top: 4px; }
+	.point-of-sale-app .szpl-sr { color: var(--text-muted); font-size: var(--text-sm); }
+	.point-of-sale-app .szpl-return-banner { background: var(--red-50, #fff0f0); color: var(--red-600, #c92a2a); font-weight: 700;
+		font-size: var(--text-sm); border-radius: 6px; padding: 6px 10px; margin-bottom: 6px; }
 	.point-of-sale-app .szpl-disc-box { display: flex; justify-content: flex-end; gap: 3px; }
 	.point-of-sale-app .szpl-disc-mode { height: 26px; padding: 0 2px; border: 1px solid var(--border-color); border-radius: 6px;
 		background: var(--control-bg); font-size: var(--text-sm); cursor: pointer; }
@@ -45,10 +67,13 @@
 	}
 
 	function header_html() {
-		return `<div class="name-header">${__("Item")}</div>
+		return `<div>${__("No.")}</div>
+			<div class="name-header">${__("Item")}</div>
 			<div class="szpl-num">${__("Qty")}</div>
 			<div class="szpl-num">${__("Rate")}</div>
+			<div class="szpl-num">${__("Amount")}</div>
 			<div class="szpl-num">${__("Discount")}</div>
+			<div class="szpl-num">${__("Tax %")}</div>
 			<div class="szpl-num">${__("Sales Tax")}</div>
 			<div class="szpl-num">${__("Total")}</div>
 			<div></div>`;
@@ -89,36 +114,35 @@
 		return item.di_sale_type || sale_type_cache[item.item_code];
 	}
 
-	// Third Schedule: sales tax is on the retail (price-list) value before discount. ERPNext's
-	// "On Net Total" row charges it on the value after discount, so the difference goes in an
-	// "Actual" row - the same row szpl_di.fbr_lines adds on the server - and the till's grand
-	// total equals the invoice that will be saved and reported.
+	// Third Schedule: sales tax is on the retail (price-list) value before discount. The till only
+	// shows it (lines + subtotal row); the extra tax row is added on the server when the sale is
+	// saved (szpl_di.fbr_lines), so the payment screen and the FBR invoice carry the right total.
+	// (Adding that row in the browser made ERPNext's item-wise tax check fail - 0.1.15.)
+	function line_tax(doc, it) {
+		const rate = sales_tax_rate(doc, it);
+		const list_value = flt(it.price_list_rate || it.rate) * flt(it.qty);
+		const base = sale_type_of(it) === THIRD ? list_value : flt(it.net_amount || it.amount);
+		return flt((base * rate) / 100, 2);
+	}
+
 	function third_schedule_adjust(frm) {
-		const doc = frm.doc;
-		const st = (doc.taxes || []).find((t) => (t.di_tax_type || "") === "Sales Tax");
-		if (!st) return false;
-		let extra = 0;
-		for (const it of doc.items || []) {
-			if (!it.item_code || sale_type_of(it) !== THIRD) continue;
-			const rate = sales_tax_rate(doc, it);
-			const list_value = flt(it.price_list_rate || it.rate) * flt(it.qty);
-			extra += ((list_value - flt(it.net_amount || it.amount)) * rate) / 100;
-		}
-		extra = flt(extra, 2);
-		const row = (doc.taxes || []).find((t) => (t.description || "") === THIRD_ADJ_DESC);
-		if (row && Math.abs(flt(row.tax_amount) - extra) < 0.005) return false;
-		if (!row && Math.abs(extra) < 0.005) return false;
-		if (row && Math.abs(extra) < 0.005) {
+		// remove a browser-added adjustment row left by 0.1.15
+		const row = (frm.doc.taxes || []).find((t) => (t.description || "") === THIRD_ADJ_DESC && !t.__saved_by_server);
+		if (row && frm.doc.__islocal) {
 			frappe.model.clear_doc(row.doctype, row.name);
-		} else if (row) {
-			row.tax_amount = extra;
-		} else {
-			const r = frappe.model.add_child(doc, "Sales Taxes and Charges", "taxes");
-			Object.assign(r, { charge_type: "Actual", account_head: st.account_head, cost_center: st.cost_center,
-				description: THIRD_ADJ_DESC, tax_amount: extra, included_in_print_rate: 0, di_tax_type: "" });
+			frm.cscript.calculate_taxes_and_totals();
+			return true;
 		}
-		frm.cscript.calculate_taxes_and_totals();
-		return true;
+		return false;
+	}
+
+	let pos_fee = null; // Re 1 FBR POS service fee (S.R.O. 1279(I)/2021), added on the server when FBR integration is on
+	function load_pos_fee(frm) {
+		if (pos_fee !== null || !frm.doc.pos_profile) return;
+		pos_fee = 0;
+		frappe.db.get_value("POS Profile", frm.doc.pos_profile, "enable_fbr_integration").then((r) => {
+			pos_fee = r && r.message && cint(r.message.enable_fbr_integration) ? 1 : 0;
+		});
 	}
 
 	function sales_tax_rate(doc, item) {
@@ -166,8 +190,8 @@
 			const list_rate = flt(item_data.price_list_rate || item_data.rate);
 			const list_value = list_rate * qty;
 			const net = flt(item_data.net_amount || item_data.amount);
-			const discount = Math.max(list_value - net, 0);
-			const item_disc = Math.max((list_rate - flt(item_data.rate)) * qty, 0); // line discount (excl. bill discount)
+			const discount = Math.max(Math.abs(list_value) - Math.abs(net), 0);
+			const item_disc = Math.max((list_rate - flt(item_data.rate)) * Math.abs(qty), 0); // line discount (excl. bill discount)
 			this.__szpl_mode = this.__szpl_mode || {};
 			const mode = "Rs"; // cart shows the line discount in rupees only (no Rs / % selector)
 			const pct = list_rate ? flt((100 * (list_rate - flt(item_data.rate))) / list_rate, 2) : 0;
@@ -180,23 +204,25 @@
 					this.__szpl_refresh();
 				});
 			}
-			const third = sale_type_of(item_data) === THIRD;
-			const tax = flt(((third ? list_value : net) * rate) / 100, 2);
+			const tax = line_tax(doc, item_data);
 			const fmt = (v) => format_currency(v, currency, 0);
 
 			const me = this;
 			$item_to_update.addClass("szpl-cart-grid").html(
-				`<div class="szpl-item-name">${frappe.utils.escape_html(item_data.item_name)}</div>
+				`<div class="szpl-sr">${(doc.items || []).filter((i) => i.item_code).findIndex((i) => i.name === item_data.name) + 1 || ""}</div>
+				<div class="szpl-item-name">${frappe.utils.escape_html(item_data.item_name)}</div>
 				<div class="szpl-num szpl-qty">
 					<button type="button" class="szpl-qty-btn" data-d="-1" title="${__("Less")}">&minus;</button>
 					<span>${qty}</span>
 					<button type="button" class="szpl-qty-btn" data-d="1" title="${__("More")}">+</button>
 				</div>
 				<div class="szpl-num">${fmt(list_rate)}</div>
+				<div class="szpl-num">${fmt(list_value)}</div>
 				<div class="szpl-num szpl-disc-box" title="${discount > item_disc + 0.5 ? __("Incl. bill discount") + ": " + fmt(discount) : ""}">
 					<input type="number" class="szpl-disc" min="0" step="${mode === "%" ? "0.01" : "1"}" inputmode="decimal"
 						value="${disc_shown}" placeholder="0">
 				</div>
+				<div class="szpl-num">${rate ? flt(rate, 2) + "%" : ""}</div>
 				<div class="szpl-num" title="${rate}%">${fmt(tax)}</div>
 				<div class="szpl-num szpl-total">${fmt(net + tax)}</div>
 				<div class="szpl-num"><button type="button" class="szpl-del" title="${__("Remove this item")}">&times;</button></div>`
@@ -208,7 +234,8 @@
 			// own controls: stop the click from opening ERPNext's item panel
 			$item_to_update.find(".szpl-qty-btn, .szpl-disc, .szpl-disc-mode").on("click mousedown", (e) => e.stopPropagation());
 			$item_to_update.find(".szpl-qty-btn").on("click", function () {
-				const q = Math.max(flt(item_data.qty) + cint($(this).attr("data-d")), 1);
+				const cur = flt(item_data.qty), sign = cur < 0 ? -1 : 1; // sales return lines are negative
+				const q = sign * Math.max(Math.abs(cur) + cint($(this).attr("data-d")), 1);
 				me.__szpl_set(item_data, "qty", q);
 			});
 			$item_to_update.find(".szpl-disc").on("change", function () {
@@ -222,7 +249,7 @@
 					me.__szpl_set(item_data, "discount_percentage", v);
 					return;
 				}
-				const per_unit = qty ? flt(v / qty, 2) : 0;
+				const per_unit = qty ? flt(v / Math.abs(qty), 2) : 0;
 				if (per_unit >= list_rate) {
 					frappe.show_alert({ message: __("Discount cannot be more than the price"), indicator: "red" });
 					$(this).val(disc_shown);
@@ -233,6 +260,67 @@
 				e.stopPropagation();
 				if (e.key === "Enter") $(this).trigger("change").blur();
 			});
+		};
+
+		const orig_totals = Cart.prototype.update_totals_section;
+		Cart.prototype.update_totals_section = function (frm) {
+			orig_totals.apply(this, arguments);
+			this.__szpl_subtotal(frm || this.events.get_frm());
+		};
+
+		// subtotal row under the cart lines: Qty, Amount, Discount, Tax %, Sales Tax, Total
+		Cart.prototype.__szpl_subtotal = function (frm) {
+			if (!frm || !frm.doc || !this.$cart_items_wrapper) return;
+			const doc = frm.doc;
+			let $sub = this.$component.find(".szpl-subtotal");
+			if (!$sub.length) {
+				$sub = $(`<div class="szpl-subtotal szpl-cart-grid"></div>`);
+				this.$cart_items_wrapper.after($sub);
+			}
+			const items = (doc.items || []).filter((i) => i.item_code);
+			if (!items.length) return $sub.hide();
+			load_pos_fee(frm);
+			let qty = 0, amount = 0, net = 0, sales_tax = 0;
+			const rates = new Set();
+			for (const it of items) {
+				qty += flt(it.qty);
+				amount += flt(it.price_list_rate || it.rate) * flt(it.qty);
+				net += flt(it.net_amount || it.amount);
+				sales_tax += line_tax(doc, it);
+				rates.add(flt(sales_tax_rate(doc, it), 2));
+			}
+			// other taxes (e.g. further tax for unregistered buyers), excluding sales tax rows
+			const other = (doc.taxes || [])
+				.filter((t) => (t.di_tax_type || "") !== "Sales Tax" && (t.description || "") !== THIRD_ADJ_DESC)
+				.reduce((a, t) => a + flt(t.tax_amount_after_discount_amount || t.tax_amount), 0);
+			const total = Math.round(net + sales_tax + other + (doc.is_return ? 0 : pos_fee || 0)); // no POS fee on a return
+			this.__szpl_return_banner(doc);
+			const fmt = (v) => format_currency(v, doc.currency, 0);
+			const rate_txt = rates.size === 1 ? [...rates][0] + "%" : "";
+			const disc_total = (amount < 0 ? -1 : 1) * Math.max(Math.abs(amount) - Math.abs(net), 0);
+			$sub.show().html(`<div></div>
+				<div>${doc.is_return ? __("Refund total") : __("Total")}</div>
+				<div class="szpl-num">${qty}</div>
+				<div class="szpl-num"></div>
+				<div class="szpl-num">${fmt(amount)}</div>
+				<div class="szpl-num">${fmt(disc_total)}</div>
+				<div class="szpl-num">${rate_txt}</div>
+				<div class="szpl-num">${fmt(sales_tax)}</div>
+				<div class="szpl-num szpl-total">${fmt(total)}</div>
+				<div></div>`);
+		};
+
+		// red banner while the cart holds a sales return (Recent Orders > invoice > Return)
+		Cart.prototype.__szpl_return_banner = function (doc) {
+			let $b = this.$component.find(".szpl-return-banner");
+			if (!doc.is_return) return $b.remove();
+			if (!$b.length) {
+				$b = $(`<div class="szpl-return-banner"></div>`);
+				this.$cart_header.before($b);
+			}
+			$b.html(__("SALES RETURN against {0} - quantities are negative; reported to FBR as a credit note", [
+				frappe.utils.escape_html(doc.return_against || ""),
+			]));
 		};
 
 		Cart.prototype.__szpl_refresh = async function (adjust_only) {
@@ -258,6 +346,7 @@
 				}
 				frm.cscript.calculate_taxes_and_totals();
 				third_schedule_adjust(frm);
+				(frm.doc.items || []).forEach((i) => this.update_item_html(i)); // renumber
 				this.update_totals_section(frm);
 			});
 		};
@@ -283,6 +372,24 @@
 			(frm && frm.doc.items ? frm.doc.items : []).forEach((i) => cur_pos.cart.update_item_html(i));
 		}
 		return true;
+	}
+
+	// "Sales Return" button in the till toolbar: opens Recent Orders, where the cashier picks the
+	// original receipt and clicks Return.
+	function add_return_button() {
+		if (!window.cur_pos || !cur_pos.page || cur_pos.__szpl_return_btn) return !!(window.cur_pos && cur_pos.__szpl_return_btn);
+		cur_pos.page.add_inner_button(__("Sales Return"), () => {
+			cur_pos.toggle_recent_order();
+			frappe.show_alert({ message: __("Pick the original receipt, then click Return"), indicator: "blue" }, 6);
+		});
+		cur_pos.__szpl_return_btn = true;
+		return true;
+	}
+	if (!add_return_button()) {
+		let n = 0;
+		const t2 = setInterval(() => {
+			if (add_return_button() || ++n > 120) clearInterval(t2);
+		}, 500);
 	}
 
 	// The POS classes load asynchronously: try now, then until they exist.
