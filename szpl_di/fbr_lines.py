@@ -47,9 +47,10 @@ def apply_patch(*args, **kwargs):
 	except ImportError:
 		return
 	_relax_sro_requirement()
-	from szpl_di import pos_lines
+	from szpl_di import fbr_once, pos_lines
 
 	pos_lines.apply_patch()
+	fbr_once.apply_patch()  # report each invoice to FBR at most once
 	if getattr(di_api, _PATCHED_FLAG, False):
 		return
 	di_api._szpl_original_build_invoice_items = di_api._build_invoice_items
