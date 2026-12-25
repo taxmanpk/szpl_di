@@ -1,6 +1,6 @@
 // SZPL: simpler Point of Sale screen (loaded on the point-of-sale page via hooks.page_js).
 // Item list: Name | Price | Qty Available (UOM column hidden).
-// Cart lines: Item | Qty | Rate | Discount | Sales Tax | Total.
+// Cart lines: Item | Qty | Rate | Discount | Sales Tax | Total | x (remove the line).
 //   Rate      = price-list rate (excl. sales tax)
 //   Discount  = price-list rate x qty - net amount (item + bill discount)
 //   Sales Tax = Third Schedule: rate x price-list value (before discount); others: rate x net amount
@@ -18,7 +18,7 @@
 	.point-of-sale-app .hide-item-image > .item-wrapper .item-detail > .item-qty-available { width: 18% !important; }
 
 	.point-of-sale-app .szpl-cart-grid { display: grid !important; width: 100%;
-		grid-template-columns: minmax(0, 2.2fr) 0.9fr 1fr 1.5fr 1fr 1.1fr; gap: 6px; align-items: center; }
+		grid-template-columns: minmax(0, 2.2fr) 0.9fr 1fr 1.5fr 1fr 1.1fr 28px; gap: 6px; align-items: center; }
 	.point-of-sale-app .cart-header.szpl-cart-grid { font-size: var(--text-sm); font-weight: 600; color: var(--text-muted); }
 	.point-of-sale-app .cart-item-wrapper.szpl-cart-grid { font-size: var(--text-sm); }
 	.point-of-sale-app .szpl-cart-grid > .szpl-num { text-align: right; white-space: nowrap; }
@@ -50,7 +50,75 @@
 			<div class="szpl-num">${__("Rate")}</div>
 			<div class="szpl-num">${__("Discount")}</div>
 			<div class="szpl-num">${__("Sales Tax")}</div>
-			<div class="szpl-num">${__("Total")}</div>`;
+			<div class="szpl-num">${__("Total")}</div>
+			<div></div>`;
+	}
+
+	const THIRD = "3rd Schedule Goods";
+	const THIRD_ADJ_DESC = "Sales Tax on discount - 3rd Schedule retail price (STA s.3(2)(a))";
+	const sale_type_cache = {};
+	const item_tax_cache = {};
+
+	// The POS screen leaves the item tax template blank when the item's template has no tax
+	// category (ERPNext then charges 0% on the line until the server fixes it on save). Set the
+	// item's own template here so the till shows the tax that will be charged.
+	async function ensure_item_tax(frm) {
+		let changed = false;
+		for (const row of frm.doc.items || []) {
+			if (!row.item_code || row.item_tax_template) continue;
+			if (item_tax_cache[row.item_code] === undefined) {
+				item_tax_cache[row.item_code] = "";
+				const r = await frappe
+					.xcall("frappe.client.get_value", {
+						doctype: "Item Tax", fieldname: "item_tax_template",
+						filters: { parent: row.item_code, parenttype: "Item" }, parent: "Item",
+					})
+					.catch(() => null);
+				item_tax_cache[row.item_code] = (r && r.item_tax_template) || "";
+			}
+			if (item_tax_cache[row.item_code]) {
+				await frappe.model.set_value(row.doctype, row.name, "item_tax_template", item_tax_cache[row.item_code]);
+				changed = true;
+			}
+		}
+		if (changed) await new Promise((res) => setTimeout(res, 400)); // item_tax_rate is fetched by the template trigger
+		return changed;
+	}
+
+	function sale_type_of(item) {
+		return item.di_sale_type || sale_type_cache[item.item_code];
+	}
+
+	// Third Schedule: sales tax is on the retail (price-list) value before discount. ERPNext's
+	// "On Net Total" row charges it on the value after discount, so the difference goes in an
+	// "Actual" row - the same row szpl_di.fbr_lines adds on the server - and the till's grand
+	// total equals the invoice that will be saved and reported.
+	function third_schedule_adjust(frm) {
+		const doc = frm.doc;
+		const st = (doc.taxes || []).find((t) => (t.di_tax_type || "") === "Sales Tax");
+		if (!st) return false;
+		let extra = 0;
+		for (const it of doc.items || []) {
+			if (!it.item_code || sale_type_of(it) !== THIRD) continue;
+			const rate = sales_tax_rate(doc, it);
+			const list_value = flt(it.price_list_rate || it.rate) * flt(it.qty);
+			extra += ((list_value - flt(it.net_amount || it.amount)) * rate) / 100;
+		}
+		extra = flt(extra, 2);
+		const row = (doc.taxes || []).find((t) => (t.description || "") === THIRD_ADJ_DESC);
+		if (row && Math.abs(flt(row.tax_amount) - extra) < 0.005) return false;
+		if (!row && Math.abs(extra) < 0.005) return false;
+		if (row && Math.abs(extra) < 0.005) {
+			frappe.model.clear_doc(row.doctype, row.name);
+		} else if (row) {
+			row.tax_amount = extra;
+		} else {
+			const r = frappe.model.add_child(doc, "Sales Taxes and Charges", "taxes");
+			Object.assign(r, { charge_type: "Actual", account_head: st.account_head, cost_center: st.cost_center,
+				description: THIRD_ADJ_DESC, tax_amount: extra, included_in_print_rate: 0, di_tax_type: "" });
+		}
+		frm.cscript.calculate_taxes_and_totals();
+		return true;
 	}
 
 	function sales_tax_rate(doc, item) {
@@ -105,7 +173,14 @@
 			const pct = list_rate ? flt((100 * (list_rate - flt(item_data.rate))) / list_rate, 2) : 0;
 			const disc_shown = mode === "%" ? (pct ? pct : "") : (item_disc ? Math.round(item_disc) : "");
 			const rate = sales_tax_rate(doc, item_data);
-			const third = (item_data.di_sale_type || "") === "3rd Schedule Goods";
+			if (item_data.item_code && sale_type_of(item_data) === undefined) {
+				sale_type_cache[item_data.item_code] = "";
+				frappe.db.get_value("Item", item_data.item_code, "sale_type").then((r) => {
+					sale_type_cache[item_data.item_code] = (r && r.message && r.message.sale_type) || "";
+					this.__szpl_refresh();
+				});
+			}
+			const third = sale_type_of(item_data) === THIRD;
 			const tax = flt(((third ? list_value : net) * rate) / 100, 2);
 			const fmt = (v) => format_currency(v, currency, 0);
 
@@ -123,8 +198,13 @@
 						value="${disc_shown}" placeholder="0">
 				</div>
 				<div class="szpl-num" title="${rate}%">${fmt(tax)}</div>
-				<div class="szpl-num szpl-total">${fmt(net + tax)}</div>`
+				<div class="szpl-num szpl-total">${fmt(net + tax)}</div>
+				<div class="szpl-num"><button type="button" class="szpl-del" title="${__("Remove this item")}">&times;</button></div>`
 			);
+			$item_to_update.find(".szpl-del").on("click mousedown", (e) => e.stopPropagation());
+			$item_to_update.find(".szpl-del").on("click", () => me.__szpl_remove(item_data));
+			clearTimeout(this.__szpl_t);
+			this.__szpl_t = setTimeout(() => this.__szpl_refresh(true), 300);
 			// own controls: stop the click from opening ERPNext's item panel
 			$item_to_update.find(".szpl-qty-btn, .szpl-disc, .szpl-disc-mode").on("click mousedown", (e) => e.stopPropagation());
 			$item_to_update.find(".szpl-qty-btn").on("click", function () {
@@ -155,11 +235,39 @@
 			});
 		};
 
+		Cart.prototype.__szpl_refresh = async function (adjust_only) {
+			const frm = this.events.get_frm();
+			if (!frm || !frm.doc) return;
+			const tax_set = await ensure_item_tax(frm);
+			const changed = third_schedule_adjust(frm) || tax_set;
+			if (changed || !adjust_only) {
+				(frm.doc.items || []).forEach((i) => this.update_item_html(i));
+				this.update_totals_section(frm);
+			}
+		};
+
+		Cart.prototype.__szpl_remove = function (item_data) {
+			const frm = this.events.get_frm();
+			const row = (frm.doc.items || []).find((i) => i.name === item_data.name);
+			if (!row) return;
+			frappe.model.set_value(row.doctype, row.name, "qty", 0).then(() => {
+				frappe.model.clear_doc(row.doctype, row.name);
+				this.update_item_html(item_data, true);
+				if (window.cur_pos && cur_pos.item_details && cur_pos.item_details.toggle_item_details_section) {
+					cur_pos.item_details.toggle_item_details_section(null);
+				}
+				frm.cscript.calculate_taxes_and_totals();
+				third_schedule_adjust(frm);
+				this.update_totals_section(frm);
+			});
+		};
+
 		Cart.prototype.__szpl_set = function (item_data, field, value) {
 			const frm = this.events.get_frm();
 			const row = (frm.doc.items || []).find((i) => i.name === item_data.name);
 			if (!row) return;
 			const done = () => {
+				third_schedule_adjust(frm);
 				this.update_item_html(row);
 				this.update_totals_section(frm);
 			};
