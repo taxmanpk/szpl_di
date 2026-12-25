@@ -47,6 +47,9 @@
 	.point-of-sale-app .customer-cart-container .cart-item-wrapper { padding-top: 4px !important; padding-bottom: 4px !important; }
 	.point-of-sale-app .szpl-subtotal { font-size: var(--text-sm); font-weight: 700; border-top: 2px solid var(--border-color);
 		padding: 8px 0 4px; margin-top: 4px; }
+	.point-of-sale-app .szpl-actions { display: flex; gap: 8px; margin: 6px 0 8px; }
+	.point-of-sale-app .szpl-actions .btn { flex: 1; font-weight: 600; }
+	.point-of-sale-app .szpl-actions .szpl-wa { color: #128C7E; border-color: #25D366; }
 	.point-of-sale-app .szpl-sr { color: var(--text-muted); font-size: var(--text-sm); }
 	.point-of-sale-app .szpl-return-banner { background: var(--red-50, #fff0f0); color: var(--red-600, #c92a2a); font-weight: 700;
 		font-size: var(--text-sm); border-radius: 6px; padding: 6px 10px; margin-bottom: 6px; }
@@ -173,6 +176,7 @@
 		Cart.prototype.make_cart_items_section = function () {
 			orig_make_items.apply(this, arguments);
 			this.__szpl_header();
+			setTimeout(() => this.__szpl_action_bar(), 0);
 		};
 
 		Cart.prototype.render_cart_item = function (item_data, $item_to_update) {
@@ -262,9 +266,26 @@
 			});
 		};
 
+		Cart.prototype.__szpl_action_bar = function () {
+			if (!this.$component || this.$component.find(".szpl-actions").length) return;
+			const $co = this.$component.find(".checkout-btn").first();
+			if (!$co.length) return;
+			$co.before(`<div class="szpl-actions">
+				<button type="button" class="btn btn-default btn-sm" data-a="ret">${__("Sales Return")}</button>
+				<button type="button" class="btn btn-default btn-sm" data-a="print">${__("Print Invoice")}</button>
+				<button type="button" class="btn btn-default btn-sm szpl-wa" data-a="wa">${__("WhatsApp Invoice")}</button>
+			</div>`);
+			this.$component.on("click", ".szpl-actions button", (e) => {
+				e.stopPropagation();
+				const a = $(e.currentTarget).attr("data-a");
+				window.__szpl_actions && window.__szpl_actions[a] && window.__szpl_actions[a]();
+			});
+		};
+
 		const orig_totals = Cart.prototype.update_totals_section;
 		Cart.prototype.update_totals_section = function (frm) {
 			orig_totals.apply(this, arguments);
+			this.__szpl_action_bar();
 			this.__szpl_subtotal(frm || this.events.get_frm());
 		};
 
@@ -368,6 +389,7 @@
 		// a cart already on screen: redraw header and lines
 		if (window.cur_pos && cur_pos.cart) {
 			cur_pos.cart.__szpl_header();
+			cur_pos.cart.__szpl_action_bar();
 			const frm = cur_pos.frm || (cur_pos.cart.events.get_frm && cur_pos.cart.events.get_frm());
 			(frm && frm.doc.items ? frm.doc.items : []).forEach((i) => cur_pos.cart.update_item_html(i));
 		}
@@ -419,14 +441,6 @@
 	function add_share_buttons() {
 		if (!window.cur_pos || !cur_pos.page) return false;
 		if (cur_pos.__szpl_share_btns) return true;
-		cur_pos.page.add_inner_button(__("Print Invoice"), async () => {
-			const n = await current_or_last_invoice();
-			n && print_invoice(n);
-		});
-		cur_pos.page.add_inner_button(__("WhatsApp Invoice"), async () => {
-			const n = await current_or_last_invoice();
-			n && whatsapp_invoice(n);
-		});
 		// WhatsApp button next to "Print Receipt" on the receipt shown after a sale / in Recent Orders
 		const Summary = erpnext.PointOfSale.PastOrderSummary;
 		if (Summary && !Summary.prototype.__szpl_wa) {
@@ -456,12 +470,22 @@
 	// "Sales Return" button in the till toolbar: opens Recent Orders, where the cashier picks the
 	// original receipt and clicks Return.
 	function add_return_button() {
-		if (!window.cur_pos || !cur_pos.page || cur_pos.__szpl_return_btn) return !!(window.cur_pos && cur_pos.__szpl_return_btn);
-		cur_pos.page.add_inner_button(__("Sales Return"), () => {
-			cur_pos.toggle_recent_order();
-			frappe.show_alert({ message: __("Pick the original receipt, then click Return"), indicator: "blue" }, 6);
-		});
-		cur_pos.__szpl_return_btn = true;
+		// the POS screen clears its toolbar, so these buttons live in the cart, above Checkout
+		if (!window.cur_pos) return false;
+		window.__szpl_actions = {
+			ret: () => {
+				cur_pos.toggle_recent_order();
+				frappe.show_alert({ message: __("Pick the original receipt, then click Return"), indicator: "blue" }, 6);
+			},
+			print: async () => {
+				const n = await current_or_last_invoice();
+				n && print_invoice(n);
+			},
+			wa: async () => {
+				const n = await current_or_last_invoice();
+				n && whatsapp_invoice(n);
+			},
+		};
 		return true;
 	}
 	if (!add_return_button()) {
