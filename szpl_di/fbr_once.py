@@ -27,6 +27,7 @@ from frappe.utils import cstr, now_datetime
 
 DONE = "szpl_fbr_done::"
 PENDING = "szpl_fbr_pending::"
+LASTERR = "szpl_fbr_lasterr::"  # last FBR error text (kept even though the submit is rolled back)
 UNCLEAR = (
 	"timed out", "timeout", "connection aborted", "remotedisconnected", "connection reset",
 	"max retries exceeded", "connection broken", "bad gateway", "gateway time", "service unavailable",
@@ -43,7 +44,8 @@ def _set(key, value):
 
 
 def _clear(key):
-	frappe.db.sql("delete from `tabDefaultValue` where parent='__global' and defkey=%s", key)
+	# through the defaults API, so the cached value is cleared as well
+	frappe.defaults.clear_default(key, parent="__global")
 	frappe.db.commit()
 
 
@@ -82,6 +84,7 @@ def _guarded(original, doc, *args, **kwargs):
 	try:
 		result = original(doc, *args, **kwargs)
 	except Exception as e:
+		_set(LASTERR + name, "{0} | {1}: {2}".format(now_datetime(), type(e).__name__, cstr(e))[:900])
 		if any(s in cstr(e).lower() for s in UNCLEAR):
 			raise  # keep the pending marker: FBR may have received it
 		_clear(PENDING + name)  # FBR answered with a rejection: safe to try again after fixing
@@ -111,7 +114,7 @@ def apply_patch():
 @frappe.whitelist()
 def status(name):
 	frappe.only_for(("System Manager", "DI Poster"))
-	return {"done": _get(DONE + name), "pending": _get(PENDING + name)}
+	return {"done": _get(DONE + name), "pending": _get(PENDING + name), "last_error": _get(LASTERR + name)}
 
 
 @frappe.whitelist()
